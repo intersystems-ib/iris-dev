@@ -1,4 +1,6 @@
 {
   "sourceDirs": ["src"],
+  "packs": ["legacy"],
+  "uploadOnSave": true,
   "publish": [{ "dir": "ui", "command": "scripts/publish.sh" }]
 }
