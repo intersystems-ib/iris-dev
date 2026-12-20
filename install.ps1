@@ -1,34 +1,44 @@
-# iris-legacy-kit on native Windows, in one step and without admin rights. In PowerShell, in the
-# project's folder (a git repository):
+# iris-dev on native Windows, in one step and without admin rights. In PowerShell, in the
+# project's folder (a git repository), naming the skill packs the project uses (legacy, interop):
 #
-#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/intersystems-ib/iris-legacy-kit/main/install.ps1 | iex"
+#   $env:IRIS_DEV_PACKS='legacy'; powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/intersystems-ib/iris-dev/main/install.ps1 | iex"
 #
-# 1. Git for Windows. Claude Code runs the kit's hooks in its Git Bash; without it, in PowerShell,
+# 1. Git for Windows. Claude Code runs iris-dev's hooks in its Git Bash; without it, in PowerShell,
 #    where they fail. When none is found, the latest release is installed for the current user,
 #    its installer checked against the sha256 GitHub publishes for it. CLAUDE_CODE_GIT_BASH_PATH
 #    is set for the user, so that Claude Code finds that Git Bash wherever it is.
 # 2. Claude Code, with its own installer, when the claude command is missing.
-# 3. In a git repository: the kit's marketplace and plugin, at project scope (the README's Install
-#    section), and the kit's tools right away (setup.sh in Git Bash: the pinned tools, jq, uv and
-#    a Python), so that the first session starts with everything in place.
+# 3. In a git repository: the intersystems-ib marketplace, iris-dev and the packs named, at
+#    project scope (the README's Install section), and iris-dev's tools right away (setup.sh in
+#    Git Bash: iris-interop-dev, jq, uv and a Python), so that the first session starts with
+#    everything in place. A pack's own tools install at its first session.
 #
 # Everything it does is idempotent: run it again after a failure. The environment variables below
-# change what it uses, for the kit's own tests:
-#   IRIS_LEGACY_PROJECT       the project folder (default: the current folder)
-#   IRIS_LEGACY_MARKETPLACE   the marketplace source (default: intersystems-ib/iris-legacy-kit)
-#   IRIS_LEGACY_FORCE_GIT     1: install Git for Windows even when there is one
+# change what it uses:
+#   IRIS_DEV_PACKS         the skill packs to install, comma-separated: legacy, interop (default none)
+#   IRIS_DEV_PROJECT       the project folder (default: the current folder)
+#   IRIS_DEV_MARKETPLACE   the marketplace source (default: intersystems-ib/iris-dev), for tests
+#   IRIS_DEV_FORCE_GIT     1: install Git for Windows even when there is one, for tests
 $ProgressPreference = 'SilentlyContinue'  # Invoke-WebRequest in PowerShell 5.1 is slow with it
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-function Install-IrisLegacyKit {
-  $marketplace = if ($env:IRIS_LEGACY_MARKETPLACE) { $env:IRIS_LEGACY_MARKETPLACE } else { 'intersystems-ib/iris-legacy-kit' }
-  $plugin = 'iris-legacy@iris-legacy-kit'
-  $project = if ($env:IRIS_LEGACY_PROJECT) { $env:IRIS_LEGACY_PROJECT } else { (Get-Location).Path }
+function Install-IrisDev {
+  $marketplace = if ($env:IRIS_DEV_MARKETPLACE) { $env:IRIS_DEV_MARKETPLACE } else { 'intersystems-ib/iris-dev' }
+  $plugin = 'iris-dev@intersystems-ib'
+  $packs = @()
+  foreach ($p in ("$env:IRIS_DEV_PACKS" -split '[,; ]+' | Where-Object { $_ })) {
+    switch ($p.ToLowerInvariant()) {
+      'legacy' { $packs += 'iris-legacy@intersystems-ib' }
+      'interop' { $packs += 'iris-interop-skills@intersystems-ib' }
+      default { Say 'failed' "IRIS_DEV_PACKS: '$p' is not a pack (legacy, interop)"; return 1 }
+    }
+  }
+  $project = if ($env:IRIS_DEV_PROJECT) { $env:IRIS_DEV_PROJECT } else { (Get-Location).Path }
   $failed = @()
 
   # 1. Git for Windows
   $bash = Find-GitBash
-  if ($bash -and $env:IRIS_LEGACY_FORCE_GIT -ne '1') {
+  if ($bash -and $env:IRIS_DEV_FORCE_GIT -ne '1') {
     Say 'ok' "Git Bash $bash"
   } else {
     try {
@@ -72,9 +82,9 @@ function Install-IrisLegacyKit {
     Say 'set' "PATH: $dir added (user environment)"
   }
 
-  # 3. The kit, in the project
+  # 3. iris-dev and the packs, in the project
   if (-not (Test-Path -LiteralPath (Join-Path $project '.git'))) {
-    Say 'skipped' "the kit: $project is not a git repository. Run this again in the project's folder."
+    Say 'skipped' "iris-dev: $project is not a git repository. Run this again in the project's folder."
     Done $project $false
     return 0
   }
@@ -85,6 +95,10 @@ function Install-IrisLegacyKit {
     if ($LASTEXITCODE -ne 0) { $failed += 'marketplace' }
     & $claude plugin install $plugin --scope project | Out-Host
     if ($LASTEXITCODE -ne 0) { $failed += 'plugin' }
+    foreach ($pk in $packs) {
+      & $claude plugin install $pk --scope project | Out-Host
+      if ($LASTEXITCODE -ne 0) { $failed += $pk }
+    }
   } finally {
     Pop-Location
   }
@@ -95,9 +109,9 @@ function Install-IrisLegacyKit {
   $setup = Find-PluginSetup (Join-Path $config 'plugins') $plugin $project
   if (-not $setup) {
     $failed += 'tools'
-    Say 'failed' 'the kit''s tools: no scripts\setup.sh in the installed plugin'
+    Say 'failed' 'iris-dev''s tools: no scripts\setup.sh in the installed plugin'
   } else {
-    $env:CLAUDE_PLUGIN_DATA = Join-Path $config 'plugins\data\iris-legacy-iris-legacy-kit'
+    $env:CLAUDE_PLUGIN_DATA = Join-Path $config 'plugins\data\iris-dev-intersystems-ib'
     $env:CLAUDE_PROJECT_DIR = $project
     & $bash ($setup -replace '\\', '/') | Out-Host
     if ($LASTEXITCODE -ne 0) { $failed += 'tools' }
@@ -113,12 +127,12 @@ function Install-IrisLegacyKit {
 
 function Say($state, $what) { Write-Host ('{0,-10} {1}' -f $state, $what) }
 
-function Done($project, $kit) {
+function Done($project, $installed) {
   Write-Host ''
   Write-Host 'Open a new terminal (it reads the PATH and CLAUDE_CODE_GIT_BASH_PATH again), then:'
   Write-Host "  cd `"$project`""
   Write-Host '  claude'
-  if ($kit) { Write-Host 'and, in a project the kit has not set up yet, ask Claude: /iris-legacy:bootstrap' }
+  if ($installed) { Write-Host 'and, in a project not set up yet, ask Claude: /iris-dev:bootstrap' }
 }
 
 # Find-GitBash: the bash.exe of Git for Windows, as Claude Code's own search would find it, or the
@@ -153,7 +167,7 @@ function Find-GitBash([switch]$PerUser) {
 function Install-GitForWindows {
   $ErrorActionPreference = 'Stop'
   $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' `
-    -Headers @{ 'User-Agent' = 'iris-legacy-kit'; 'Accept' = 'application/vnd.github+json' }
+    -Headers @{ 'User-Agent' = 'iris-dev-install'; 'Accept' = 'application/vnd.github+json' }
   $asset = $release.assets | Where-Object { $_.name -match '^Git-[0-9.]+-64-bit\.exe$' } | Select-Object -First 1
   if (-not $asset) { throw "no 64-bit installer in release $($release.tag_name)" }
   $sha = "$($asset.digest)" -replace '^sha256:', ''
@@ -193,13 +207,13 @@ function Find-PluginSetup($plugins, $plugin, $project) {
       if (Test-Path -LiteralPath $f -PathType Leaf) { return $f }
     }
   } catch { }
-  $f = Get-ChildItem -Path (Join-Path $plugins 'cache\iris-legacy-kit\iris-legacy') -Filter setup.sh -Recurse -ErrorAction SilentlyContinue |
+  $f = Get-ChildItem -Path (Join-Path $plugins 'cache\intersystems-ib\iris-dev') -Filter setup.sh -Recurse -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($f) { return $f.FullName }
   return $null
 }
 
-$rc = Install-IrisLegacyKit
-if ($rc -ne 0) { Write-Host 'iris-legacy-kit: not fully installed.' }
+$rc = Install-IrisDev
+if ($rc -ne 0) { Write-Host 'iris-dev: not fully installed.' }
 # Run as a file, the exit code says how it went; through iex, exit would close the user's window.
 if ($PSCommandPath) { exit $rc }

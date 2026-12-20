@@ -4,14 +4,14 @@
 # correctly, and a wrong checksum is refused. Prints PASS/FAIL per check.
 #
 # No network: the install starts from the downloads kept in .test-data/dl (made once by
-# `CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-legacy/scripts/setup.sh`), and a curl
+# `CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-dev/scripts/setup.sh`), and a curl
 # stand-in on PATH refuses anything but file:// URLs, so a download attempt fails the test, and uv
 # may not download a Python (setup.sh then finds the machine's).
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
-PLUGIN="$KIT/plugins/iris-legacy"
-CACHE="${IRIS_LEGACY_TEST_DATA:-$KIT/.test-data}/dl"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/iris-legacy-smoke.XXXXXX")
+PLUGIN="$KIT/plugins/iris-dev"
+CACHE="${IRIS_DEV_TEST_DATA:-$KIT/.test-data}/dl"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/iris-dev-smoke.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 fails=0
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
@@ -53,22 +53,17 @@ mkdir -p "$CLAUDE_PLUGIN_DATA/dl" && find "$CACHE" -maxdepth 1 -type f ! -name '
 check "install succeeds" '"$PLUGIN/scripts/setup.sh" >"$WORK/i1" 2>&1'
 cat "$WORK/i1"
 check "every tool installed" '[[ $(grep "^installed" "$WORK/i1" | grep -vc " python ") -eq $TOOLS ]]'
-check "a Python for the MCP server and the global map" 'grep -Eq "^(ok|installed) +python " "$WORK/i1"'
+check "a Python for the MCP server's launcher" 'grep -Eq "^(ok|installed) +python " "$WORK/i1"'
 check "no network download attempted" '! grep -q "blocked a network download" "$WORK/i1"'
-check "no sg alias installed" '[[ ! -e "$CLAUDE_PLUGIN_DATA/bin/sg" ]]'
 check "iris-interop-dev runs, at the pinned version" 'runs iris-interop-dev'
-check "ascot runs, at the pinned version" 'runs ascot'
-check "ast-grep runs, at the pinned version" 'runs ast-grep'
 check "jq runs, at the pinned version" 'runs_jq'
 check "uv runs, at the pinned version" 'runs uv'
-check "ascot declarations installed, from the pinned package" '[[ -s "$CLAUDE_PLUGIN_DATA/ascot/declarations.d.json.gz" && "$(cat "$CLAUDE_PLUGIN_DATA/ascot/declarations.sha512")" == "$(jq -r .ascot.declarations.sha512 "$PLUGIN/versions.json")" ]]'
-check "grammar unpacked" '[[ -f "$CLAUDE_PLUGIN_DATA/grammars/tree-sitter-objectscript-$(want tree-sitter-objectscript)/tree_sitter_objectscript_routine/$(source "$PLUGIN/scripts/common.sh" && echo "$GRAMMAR_LIB")" ]]'
 
 before=$(listing)
 check "second run reports ok for all" '"$PLUGIN/scripts/setup.sh" >"$WORK/i2" 2>&1 && [[ $(grep -c "^ok" "$WORK/i2") -eq $((TOOLS + 1)) ]]'
 check "second run downloaded nothing" '[[ "$(listing)" == "$before" ]]'
 check "--check exits 0 when installed" '"$PLUGIN/scripts/setup.sh" --check >/dev/null 2>&1'
-check "--hook prints one ready line" '[[ "$("$PLUGIN/scripts/setup.sh" --hook)" == "iris-legacy kit: tools ready in "* ]]'
+check "--hook prints one ready line" '[[ "$("$PLUGIN/scripts/setup.sh" --hook)" == "iris-dev: tools ready in "* ]]'
 
 # No jq on the machine: setup.sh reads the jq pin without jq (jq_pin), installs that jq first,
 # then the rest. jq_pin must read what jq reads, for every platform.
@@ -92,32 +87,25 @@ for d in "${dirs[@]}"; do
     nojq="$nojq:$WORK/shadow$d"
   fi
 done
-cp -R "$PLUGIN" "$WORK/nojq-kit"
-jq --arg c "$CACHE" '.jq.url = "file://\($c)/{asset}"' "$PLUGIN/versions.json" | tr -d '\r' >"$WORK/nojq-kit/versions.json"
+cp -R "$PLUGIN" "$WORK/nojq-plugin"
+jq --arg c "$CACHE" '.jq.url = "file://\($c)/{asset}"' "$PLUGIN/versions.json" | tr -d '\r' >"$WORK/nojq-plugin/versions.json"
 export CLAUDE_PLUGIN_DATA="$WORK/data-nojq"
 mkdir -p "$CLAUDE_PLUGIN_DATA/dl" && find "$CACHE" -maxdepth 1 -type f ! -name '*.part' ! -name 'jq-*' -exec cp {} "$CLAUDE_PLUGIN_DATA/dl/" \;
 check "the test PATH has no jq" '! PATH="${nojq#:}" "$BASH" -c "command -v jq" >/dev/null'
-check "no jq: setup installs the pinned jq, then the rest" 'PATH="${nojq#:}" "$WORK/nojq-kit/scripts/setup.sh" >"$WORK/n1" 2>&1 && runs_jq'
+check "no jq: setup installs the pinned jq, then the rest" 'PATH="${nojq#:}" "$WORK/nojq-plugin/scripts/setup.sh" >"$WORK/n1" 2>&1 && runs_jq'
 grep -v "^ok" "$WORK/n1"
 
 # A wrong pinned checksum must be refused, and the hook must still exit 0. The "download" is a
 # file:// copy of the kept archive, so the checksum check runs on real bytes without network.
 cp -R "$PLUGIN" "$WORK/tampered"
-jq --arg c "$CACHE" '.ascot.url = "file://\($c)/{asset}" | .ascot.assets |= with_entries(.value.sha256 = ("0" * 64))' \
+jq --arg c "$CACHE" '.["iris-interop-dev"].url = "file://\($c)/{asset}" | .["iris-interop-dev"].assets |= with_entries(.value.sha256 = ("0" * 64))' \
   "$PLUGIN/versions.json" >"$WORK/tampered/versions.json"
 export CLAUDE_PLUGIN_DATA="$WORK/data2"
 mkdir -p "$CLAUDE_PLUGIN_DATA/dl" && find "$CACHE" -maxdepth 1 -type f ! -name '*.part' -exec cp {} "$CLAUDE_PLUGIN_DATA/dl/" \;
 check "wrong checksum refused" '! "$WORK/tampered/scripts/setup.sh" >"$WORK/t1" 2>&1 && grep -q "checksum mismatch" "$WORK/t1"'
-check "wrong checksum leaves no ascot" '[[ ! -e "$CLAUDE_PLUGIN_DATA/bin/ascot" ]]'
+check "wrong checksum leaves no iris-interop-dev" '[[ ! -e "$CLAUDE_PLUGIN_DATA/bin/iris-interop-dev" ]]'
 check "--hook exits 0 and says not ready" 'out=$("$WORK/tampered/scripts/setup.sh" --hook); [[ $? -eq 0 && "$out" == *"tools not ready"* ]]'
 
-# The same for the declarations: a wrong sha512 is refused, and ascot does not count as installed.
-jq --arg c "$CACHE" '.ascot.url = "file://\($c)/{asset}" | .ascot.declarations.url = "file://\($c)/ascot-{version}.tgz"
-  | .ascot.declarations.sha512 = ("0" * 128)' "$PLUGIN/versions.json" >"$WORK/tampered/versions.json"
-export CLAUDE_PLUGIN_DATA="$WORK/data3"
-mkdir -p "$CLAUDE_PLUGIN_DATA/dl" && find "$CACHE" -maxdepth 1 -type f ! -name '*.part' -exec cp {} "$CLAUDE_PLUGIN_DATA/dl/" \;
-check "wrong declarations checksum refused" '! "$WORK/tampered/scripts/setup.sh" >"$WORK/t2" 2>&1 && grep -q "checksum mismatch: file://.*ascot-.*\.tgz" "$WORK/t2"'
-check "no declarations installed" '[[ ! -e "$CLAUDE_PLUGIN_DATA/ascot/declarations.d.json.gz" ]]'
 
 echo "TESTS: $fails failed"
 exit $((fails > 0))

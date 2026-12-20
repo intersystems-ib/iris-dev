@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release watch: compare the kit's pinned tools (plugins/iris-legacy/versions.json) with their
+# Release watch: compare iris-dev's pinned tools (plugins/iris-dev/versions.json) with their
 # latest releases and propose pin bumps. It reads the GitHub releases API and PyPI's JSON API and
 # never downloads a tool: the new checksums are the sha256 digests GitHub publishes for every
 # release asset and PyPI for every file.
@@ -25,14 +25,14 @@
 # A pin with "declarations" (ascot: the IRIS declarations from its npm package) moves them with
 # the tool: the npm package of the new version, pinned by the sha512 integrity npm publishes.
 #
-# Environment: VERSIONS (default plugins/iris-legacy/versions.json); GITHUB_TOKEN or GH_TOKEN
+# Environment: VERSIONS (default plugins/iris-dev/versions.json); GITHUB_TOKEN or GH_TOKEN
 # (optional, raises GitHub's rate limit; sent on curl's stdin, never on its command line);
 # RELEASE_WATCH_DATE (the date in pin/<date>, default today); RELEASE_WATCH_TESTS (a file whose
 # content goes into the PR body as the test results).
 set -uo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSIONS="${VERSIONS:-$KIT/plugins/iris-legacy/versions.json}"
+VERSIONS="${VERSIONS:-$KIT/plugins/iris-dev/versions.json}"
 PLATFORMS="darwin-arm64 darwin-x86_64 linux-x86_64 linux-aarch64 windows-x86_64"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/release-watch.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
@@ -306,7 +306,7 @@ body="$WORK/body.md"
     echo "_Not run yet._ Install the new pins once (needs network), then run the offline tests:"
     echo
     echo '```bash'
-    echo 'CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-legacy/scripts/setup.sh'
+    echo 'CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-dev/scripts/setup.sh'
     echo 'tests/smoke.sh && tests/hooks.sh'
     echo '```'
   fi

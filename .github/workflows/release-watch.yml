@@ -60,15 +60,15 @@ jobs:
             out="$RUNNER_TEMP/tests-$tool.txt"
             {
               echo "GitHub Actions, linux-x86_64, no IRIS (the live compile checks skip)"
-              echo '$ CLAUDE_PLUGIN_DATA=.test-data plugins/iris-legacy/scripts/setup.sh'
-              CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-legacy/scripts/setup.sh 2>&1; echo "exit $?"
+              echo '$ CLAUDE_PLUGIN_DATA=.test-data plugins/iris-dev/scripts/setup.sh'
+              CLAUDE_PLUGIN_DATA="$PWD/.test-data" plugins/iris-dev/scripts/setup.sh 2>&1; echo "exit $?"
               echo '$ tests/smoke.sh'
               tests/smoke.sh 2>&1 | grep -E '^(PASS|FAIL|SKIP|TESTS)'; echo "exit ${PIPESTATUS[0]}"
               echo '$ tests/hooks.sh (failures and the summary only)'
               tests/hooks.sh 2>&1 | grep -E '^(FAIL|SKIP|TESTS)'; echo "exit ${PIPESTATUS[0]}"
             } > "$out"
             cat "$out"
-            git checkout -q -- plugins/iris-legacy/versions.json
+            git checkout -q -- plugins/iris-dev/versions.json
             RELEASE_WATCH_TESTS="$out" tools/release-watch.sh --pr --push "$tool"
           done < "$RUNNER_TEMP/updates.txt"
 
