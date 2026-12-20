@@ -9,8 +9,9 @@ and runs on the iris-dev runtime. `iris-legacy` (routines and globals) and `iris
 - **One IRIS MCP server**, `iris`, in the plugin `iris-dev`: the tools are named
   `mcp__plugin_iris-dev_iris__<tool>`. Match tools with a pattern that does not name the server
   (`mcp__.*__iris_doc`), so a project that registers iris-interop-dev under another name still
-  works. The server's profile is chosen from the packs: a pack that needs tools another profile
-  serves says so in the table below, in iris-dev.
+  works. The server's profile is chosen from the packs (`legacy` → `routines`, `interop` →
+  `interop`, both → `interop,routines`); a new pack that needs another profile adds its mapping
+  to iris-dev's `scripts/mcp.py`.
 - **The connection**, `.iris-agentic-dev.toml` (host, web port, namespace), and the developer's
   credentials in the environment. A pack never asks for a password.
 - **The edit loop.** When `uploadOnSave` is on, every edit of a `.mac`, `.int`, `.inc` or `.cls`
