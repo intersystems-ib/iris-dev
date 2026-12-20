@@ -529,14 +529,19 @@ migrate() {
   jq -e '.sourceDirs' "$LEGACY_CONF" >/dev/null 2>&1 || die ".claude/iris-legacy.json holds no runtime settings (no sourceDirs): nothing to migrate"
   local changed=()
   # The runtime keys move; ccr becomes server with provider CCR. What stays is the legacy pack's.
-  jq '{
+  # The 0.x toolset becomes packs where it names what packs give (routines: legacy; interop and
+  # routines: both), so that a pack added later changes the profile; any other one is kept as is.
+  jq '(.toolset // "routines" | split(",") | sort) as $ts
+    | {
       sourceDirs, environment,
       sourceControl: ((.sourceControl // "client") | if . == "ccr" then "server" else . end),
-      packs: ["legacy"], uploadOnSave: true
+      packs: (if $ts == ["interop", "routines"] then ["legacy", "interop"] else ["legacy"] end),
+      uploadOnSave: true
     }
     + (if .sourceControl == "ccr" then { provider: "CCR" } else {} end)
     + (if (.sourceControl // "") == "server" or .sourceControl == "ccr" then { layout: "separate" } else {} end)
-    + ({ tests, container, publish, sync, toolset } | with_entries(select(.value != null)))' "$LEGACY_CONF" >"$CONF" ||
+    + ({ tests, container, publish, sync } | with_entries(select(.value != null)))
+    + (if $ts == ["routines"] or $ts == ["interop", "routines"] then {} else { toolset } end)' "$LEGACY_CONF" >"$CONF" ||
     { rm -f "$CONF"; die "could not read .claude/iris-legacy.json"; }
   changed+=(".claude/iris-dev.json (written from .claude/iris-legacy.json)")
   jq '{ tests, errors, lint } | with_entries(select(.value != null))' "$LEGACY_CONF" >"$LEGACY_CONF.tmp" &&

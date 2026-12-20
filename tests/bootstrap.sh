@@ -298,7 +298,7 @@ check "detect: a legacy project" '[[ $("$B" detect | jq .legacyProject) == true 
 check "write refuses a legacy project, pointing at migrate" '[[ $rc != 0 ]] && grep -q "run '"'"'bootstrap.sh migrate'"'"'" "$WORK/g0" && [[ ! -e "$P/.claude/iris-dev.json" ]]'
 "$B" migrate >"$WORK/g1" 2>&1; rc=$?
 check "migrate succeeds" '[[ $rc == 0 ]] && grep -q "Migrated from iris-legacy 0.x" "$WORK/g1"'
-check "runtime config: ccr became server with provider CCR, legacy pack, upload-on-save" 'C ".sourceControl == \"server\" and .provider == \"CCR\" and .layout == \"separate\" and .packs == [\"legacy\"] and .uploadOnSave == true and .sourceDirs == [\"src\"] and .sync.match == [\"OM*\"] and .toolset == \"routines\""'
+check "runtime config: ccr became server with provider CCR, legacy pack, upload-on-save, toolset routines left to the packs" 'C ".sourceControl == \"server\" and .provider == \"CCR\" and .layout == \"separate\" and .packs == [\"legacy\"] and .uploadOnSave == true and .sourceDirs == [\"src\"] and .sync.match == [\"OM*\"] and (has(\"toolset\") | not)"'
 check "legacy config keeps only tests, errors and lint" '[[ $(jq -c "keys" "$P/.claude/iris-legacy.json") == "[\"errors\",\"lint\",\"tests\"]" ]]'
 check "sync store and conflicts moved" '[[ -f "$P/.claude/iris-dev-sync.json" && ! -e "$P/.claude/iris-legacy-sync.json" && -d "$P/.claude/iris-dev-conflicts/yours" && ! -e "$P/.claude/iris-legacy-conflicts" ]]'
 check "settings: new marketplace and plugins, the old ones gone, others kept" 'S "(.extraKnownMarketplaces | has(\"iris-legacy-kit\") | not) and .extraKnownMarketplaces[\"intersystems-ib\"] and .enabledPlugins[\"iris-dev@intersystems-ib\"] and .enabledPlugins[\"iris-legacy@intersystems-ib\"] and (.enabledPlugins | has(\"iris-legacy@iris-legacy-kit\") | not) and .enabledPlugins[\"other@elsewhere\"]"'
@@ -318,6 +318,18 @@ mkdir -p "$P/.claude"
 echo '{"lint": {"ascot": true}}' >"$P/.claude/iris-legacy.json"
 "$B" migrate >"$WORK/g3" 2>&1; rc=$?
 check "a legacy config with no runtime keys: nothing to migrate" '[[ $rc != 0 ]] && grep -q "no runtime settings" "$WORK/g3" && [[ ! -e "$P/.claude/iris-dev.json" ]]'
+
+echo "== migrate: the 0.x toolset"
+for ts in 'interop,routines' 'baseline'; do
+  fresh "mig-$ts"
+  mkdir -p "$P/.claude"
+  jq -n --arg t "$ts" '{sourceDirs: ["src"], toolset: $t}' >"$P/.claude/iris-legacy.json"
+  "$B" migrate >/dev/null 2>&1
+  case $ts in
+    interop,routines) check "interop,routines becomes both packs, no toolset" 'C ".packs == [\"legacy\", \"interop\"] and (has(\"toolset\") | not)"' ;;
+    baseline) check "another toolset is kept, legacy pack" 'C ".packs == [\"legacy\"] and .toolset == \"baseline\""' ;;
+  esac
+done
 
 echo "== prove (live IRIS, only when asked)"
 if [[ -n "${IRIS_DEV_TEST_LIVE:-}" ]]; then
