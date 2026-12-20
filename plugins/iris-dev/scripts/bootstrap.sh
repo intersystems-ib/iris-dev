@@ -201,14 +201,15 @@ put() {  # put TEMPLATE DEST [TAGS]: render unless DEST exists
 }
 
 # iis_scm_value MODE PROVIDER: what .claude/iis-scm and IRIS_INTEROP_SCM say, for the interop
-# skills' hooks and any other reader of the old names. The old value where there is one (files,
-# ccr), so iris-interop-skills 1.x reads it; server and none otherwise (1.x reads those as files,
-# which keeps its write gates on: stricter than needed, never looser).
+# skills' hooks. Only the two values iris-interop-skills 1.x knows: ccr for server mode under CCR,
+# files for everything else. 1.x reports any other value at every session start as a mistyped
+# mode, so server and none are written as files, which keeps its write gates on (stricter than
+# needed, never looser). The MCP server is not affected: mcp.py passes it the mode from
+# .claude/iris-dev.json. A pack that needs the three modes reads sourceControl from that file.
 iis_scm_value() {
   case "$1:$2" in
-    client:*) echo files ;;
     server:CCR) echo ccr ;;
-    *) echo "$1" ;;
+    *) echo files ;;
   esac
 }
 
@@ -450,6 +451,8 @@ write() {
   local v; v=$(iis_scm_value "$SCM" "$PROVIDER")
   if [[ $v == files ]]; then
     settings_merge "$s" 'del(.env.IRIS_INTEROP_SCM) | if .env == {} then del(.env) else . end'
+    # files is the default: a file left from an earlier mode (ccr) would contradict it.
+    [[ -e "$ROOT/.claude/iis-scm" ]] && rm -f "$ROOT/.claude/iis-scm" && wrote+=(".claude/iis-scm (removed: files is the default)")
   else
     settings_merge "$s" --arg v "$v" '.env.IRIS_INTEROP_SCM = $v'
     if [[ -e "$ROOT/.claude/iis-scm" ]] && [[ "$(grep -v '^#' "$ROOT/.claude/iis-scm" | tr -d '[:space:]')" == "$v" ]]; then

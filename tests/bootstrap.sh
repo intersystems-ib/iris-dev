@@ -232,7 +232,7 @@ check "none: an empty repository is fine, src/ is made" '[[ $rc == 0 && -d "$P/s
 check "none: IRIS is the truth, the copy is versioned, commits proposed" 'grep -q "IRIS namespace \`APPDEV\` is the source of truth" "$P/CLAUDE.md" && grep -q "versioned with git as the history" "$P/CLAUDE.md" && grep -q "Never commit on your" "$P/CLAUDE.md" && ! grep -qxF "/src/" "$P/.gitignore"'
 check "none: the copy is refreshed before an edit, saved by the hook after it" 'grep -q "\*\*Before\*\* each edit" "$P/CLAUDE.md" && grep -q "\*\*After\*\* each edit, a hook saves it" "$P/CLAUDE.md"'
 check "none: says to take the copy and propose a baseline commit" 'grep -q "run bootstrap.sh sync" "$WORK/m3" && grep -q "propose a first commit" "$WORK/m3"'
-check "none: IRIS_INTEROP_SCM and iis-scm say none" 'S ".env.IRIS_INTEROP_SCM == \"none\"" && grep -qx none "$P/.claude/iis-scm"'
+check "none: no IRIS_INTEROP_SCM, no iis-scm (iris-interop-skills 1.x knows only files and ccr)" 'S "(.env.IRIS_INTEROP_SCM // null) == null" && [[ ! -e "$P/.claude/iis-scm" ]]'
 check "none: no client-only rule in CLAUDE.md, no tag left" '! grep -q "Anything that exists only in IRIS is lost" "$P/CLAUDE.md" && no_tags'
 fresh scm-server
 git -C "$P" add -A
@@ -241,7 +241,7 @@ check "server: separate layout by default, provider recorded" '[[ $rc == 0 ]] &&
 check "server: the copy is gitignored" 'grep -qxF "/src/" "$P/.gitignore"'
 check "server: names the files git still tracks" 'grep -q "git already tracks files in" "$WORK/m4"'
 check "server: check-out through iris_source_control, commits by people with the provider's tools" 'grep -q "Source control lives in IRIS" "$P/CLAUDE.md" && grep -q "action=checkout" "$P/CLAUDE.md" && grep -q "(\`Acme.SVN.Hooks\`)" "$P/CLAUDE.md"'
-check "server: IRIS_INTEROP_SCM and iis-scm say server" 'S ".env.IRIS_INTEROP_SCM == \"server\"" && grep -qx server "$P/.claude/iis-scm"'
+check "server without CCR: no IRIS_INTEROP_SCM, no iis-scm" 'S "(.env.IRIS_INTEROP_SCM // null) == null" && [[ ! -e "$P/.claude/iis-scm" ]]'
 check "server: no CCR rules" '! grep -q "The provider is \*\*CCR\*\*" "$P/CLAUDE.md"'
 empty scm-ccr
 "$B" write "${EX[@]}" --pack legacy --source-control ccr --sync-match "APP*" --sync-exclude "APP.Old.*" >"$WORK/m5" 2>&1; rc=$?
@@ -249,6 +249,8 @@ check "ccr: read as server with provider CCR, with the sync scope" '[[ $rc == 0 
 check "ccr: the old value ccr for the interop skills 1.x" 'S ".env.IRIS_INTEROP_SCM == \"ccr\"" && grep -qx ccr "$P/.claude/iis-scm"'
 check "ccr: the CCR rules, the copy gitignored" 'grep -q "Never\*\* check in, submit" "$P/CLAUDE.md" && grep -q "%AddToSourceControl" "$P/CLAUDE.md" && grep -qxF "/src/" "$P/.gitignore" && grep -q "(\`CCR'"'"'s UI\`)" "$P/CLAUDE.md"'
 check "ccr: no none section" '! grep -q "versioned with git as the history" "$P/CLAUDE.md"'
+"$B" write "${EX[@]}" --pack legacy --source-control client --source-dir src >"$WORK/m5b" 2>&1
+check "back to client: the ccr iis-scm and IRIS_INTEROP_SCM are gone" '[[ ! -e "$P/.claude/iis-scm" ]] && S "(.env.IRIS_INTEROP_SCM // null) == null" && grep -q "iis-scm (removed" "$WORK/m5b"'
 "$B" write "${EX[@]}" --pack legacy --source-control none --sync-match 'a;rm' >"$WORK/m6" 2>&1; rc=$?
 check "a sync pattern with other characters: refused" '[[ $rc != 0 ]] && grep -q "document names, \* and ? only" "$WORK/m6"'
 check "scm-class: none, CCR, other hooks" '[[ $("$B" scm-class "" | jq -c .suggests) == "[\"client\",\"none\"]" && $("$B" scm-class "%Studio.SourceControl.ISC" | jq -c "[.suggests, .provider]") == "[[\"server\"],\"CCR\"]" && $("$B" scm-class "Acme.SC" | jq -c "[.suggests, .provider]") == "[[\"server\"],\"Acme.SC\"]" ]]'

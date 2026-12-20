@@ -47,7 +47,7 @@ iris-dev/
 | `.iris-agentic-dev.toml` | iris-interop-dev | host, web port, namespace, container; credentials only for the Docker stack |
 | `.claude/iris-dev.json` | iris-dev | source dirs, environment, source-control mode (provider, layout, working copy), packs, upload-on-save, toolset, tests, publish, sync scope |
 | `.claude/iris-legacy.json` | iris-legacy | error trap, lint switches |
-| `.claude/settings.json` | Claude Code | permissions, marketplace, enabled plugins, `IRIS_INTEROP_SCM` for iris-interop-skills |
+| `.claude/settings.json` | Claude Code | permissions, marketplace, enabled plugins, `IRIS_INTEROP_SCM=ccr` for iris-interop-skills 1.x under CCR |
 
 A hook acts only in a project with both the connection file and `.claude/iris-dev.json`. An
 iris-legacy 0.x project (only `.claude/iris-legacy.json`) is left alone until it is migrated.
@@ -83,8 +83,11 @@ truth.
 The bootstrap asks the question, then reads the namespace's source-control class
 (`scm-class`) and checks the answer against it. The same mode reaches three places: the hooks
 (`--truth`, `--sync-store`), iris-interop-dev's server (`IRIS_INTEROP_SCM`: `client`, `server`,
-`none`), and iris-interop-skills (`.claude/iis-scm` and `IRIS_INTEROP_SCM` in settings, with its
-older names `files` and `ccr`).
+`none`, set by `mcp.py` from the runtime config), and iris-interop-skills 1.x, which knows only
+`files` and `ccr` and reports any other value as a mistyped mode at every session start. So
+`.claude/iis-scm` and `IRIS_INTEROP_SCM` in the project settings say `ccr` for server mode under
+CCR and nothing otherwise (`files`, the default, which keeps its write gates on). A pack that needs
+the three modes reads `sourceControl` from `.claude/iris-dev.json` ([docs/packs.md](docs/packs.md)).
 
 ## 4. Bootstrap (`/iris-dev:bootstrap`)
 
