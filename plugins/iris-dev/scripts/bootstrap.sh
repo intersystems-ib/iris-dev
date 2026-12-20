@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Set a customer's IRIS code repository up for the kit: the steps of /iris-legacy:bootstrap.
+# Connect a project to its IRIS instance for Claude Code: the steps of /iris-dev:bootstrap.
 # Every step works on the project root ($CLAUDE_PROJECT_DIR, else the current directory) and
 # never commits anything.
 #
 #   bootstrap.sh detect
-#       What is there: ObjectScript files and where, files to convert, test classes, the error
-#       trap, existing Claude and IRIS config, free ports. JSON on stdout; changes nothing.
-#   bootstrap.sh convert [--apply]
-#       Routine files without a ROUTINE header (.rtn, .m, headerless .mac/.int) get one and become
-#       .mac; routines in Studio XML exports are extracted. Without --apply, only lists what it
-#       would do. Classes in XML exports and %RO files need IRIS; it lists them.
-#   bootstrap.sh write --mode docker|existing [options]
-#       Write the connection file, the kit config, the CLAUDE.md block, .claude/settings.json and
-#       .gitignore lines; in docker mode also the stack (compose file, image, gateway, scripts/).
-#       Existing files are kept (CLAUDE.md gets its block replaced, settings.json is merged).
+#       What is there: ObjectScript files and where, test classes, git or an SVN working copy,
+#       existing Claude and IRIS config (an iris-legacy 0.x project among them), IRIS MCP servers
+#       registered elsewhere, free ports. JSON on stdout; changes nothing.
+#   bootstrap.sh write --mode docker|existing --pack legacy|interop [options]
+#       Write the connection file, the runtime config, the CLAUDE.md block, .claude/settings.json
+#       and .gitignore lines; in docker mode also the stack (compose file, image, gateway,
+#       scripts/). Existing files are kept (CLAUDE.md gets its block replaced, settings.json is
+#       merged).
+#         --pack P              repeatable, at least one: the skill packs the project uses,
+#                               legacy (routines and globals) and interop (productions). legacy
+#                               turns on upload-on-save; interop-only projects save with iris_doc
 #         --namespace NS        required for existing; docker default: from the project name
 #         --host HOST           existing only (required)
 #         --web-port PORT       existing: required; docker: default the first free 46080+100k
@@ -24,38 +25,42 @@
 #         --name NAME           docker: compose project and container prefix; default: the folder name
 #         --iris-tag TAG        docker: IRIS image tag; default 2026.2
 #         --publish DIR=CMD     repeatable: after an edit under DIR, run CMD from the project root
-#                               (for example ui=scripts/ui.sh to publish a web UI)
 #         --not-production      the namespace or host only looks like production (e.g. PRODUCTS):
 #                               pass it only after the user has confirmed that
 #         --source-control M    where source control lives; required for existing, docker is client:
 #                                 client  git on the developer's machine, the files are the truth
-#                                 none    no source control; IRIS is the truth, the local copy is
-#                                         committed to git as its history
-#                                 server  source-control hooks in IRIS; IRIS is the truth, the
-#                                         local copy stays out of git
-#                                 ccr     CCR (%Studio.SourceControl.ISC): as server, plus the CCR
-#                                         rules and IRIS_INTEROP_SCM=ccr
-#                               With none, server and ccr the source dir may be empty (default src/):
-#                               bootstrap.sh sync fills it from IRIS.
-#         --sync-match GLOB     none/server/ccr, repeatable: the IRIS documents the copy holds,
+#                                 server  source-control hooks in IRIS (CCR, an SVN class, other);
+#                                         IRIS is the truth
+#                                 none    no source control; IRIS is the truth, and the local copy
+#                                         is versioned with git as its history
+#                               (ccr is read as server with --provider CCR)
+#         --provider CLASS      server: the namespace's source-control class, as scm-class reads it
+#         --layout L            server: separate (default; this project keeps a local copy, out of
+#                               git) or inside (this project is the IRIS-side working copy: its code
+#                               files are denied to Edit and Write, no local copy)
+#         --working-copy DIR    server, separate layout: the IRIS-side working copy, added
+#                               read-only (Read allowed, Edit and Write denied)
+#         --sync-match GLOB     server/none, repeatable: the IRIS documents the copy holds,
 #         --sync-exclude GLOB   e.g. 'APP*.mac', 'App.*.cls'; default: all of the namespace's own
+#   bootstrap.sh migrate
+#       An iris-legacy 0.x project: split .claude/iris-legacy.json into the runtime config and the
+#       legacy settings, move the sync store and conflicts folder, point .claude/settings.json at
+#       the intersystems-ib marketplace and iris-dev's tool names. Prints what it changed.
 #   bootstrap.sh scm-class CLASS
 #       The source-control mode a namespace's source-control class suggests (the class comes from
 #       ##class(%Studio.SourceControl.Interface).SourceControlClassGet(), read with iris_execute):
-#       JSON {class, suggests, why}. Changes nothing.
+#       JSON {class, suggests, provider, why}. Changes nothing.
 #   bootstrap.sh sync [--check]
-#       none, server, ccr: take the local copy from IRIS (scripts/sync.sh).
+#       server, none: take the local copy from IRIS (scripts/sync.sh).
 #   bootstrap.sh prove
-#       Tools installed, Atelier REST and the namespace answer, a probe routine compiles through
-#       the edit hook, a broken one comes back as a hook error; the probe is deleted again. Under
-#       source control in IRIS (server, ccr) no probe is written: the namespace's hooks would
-#       record it.
-#   bootstrap.sh baseline
-#       Counts of the static findings in the code as it is (ascot by code, smells by rule, global
-#       references), into .claude/iris-legacy-baseline.json, so later reports can be read against them.
+#       Tools installed, Atelier REST and the namespace answer; with upload-on-save, a probe routine
+#       compiles through the edit hook and a broken one comes back as a hook error, and the probe
+#       is deleted again. Under source control in IRIS (server) no probe is written: the
+#       namespace's hooks would record it.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
 TPL="$KIT/templates"
+MARKETPLACE=intersystems-ib
 MODE_ARG="${1:-}"; shift || true
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
@@ -64,7 +69,7 @@ say() { echo "bootstrap: $*"; }
 # ---------------------------------------------------------------------------------------------
 # File discovery. Paths are relative to ROOT; tool, VCS, dependency and stack folders are skipped.
 list_files() {
-  (cd "$ROOT" && find . \( -name .git -o -name node_modules -o -name .claude -o -name docker \
+  (cd "$ROOT" && find . \( -name .git -o -name .svn -o -name node_modules -o -name .claude -o -name docker \
      -o -name .venv -o -name .tools -o -name .test-data \) -prune -o -type f -print 2>/dev/null) | sed 's#^\./##'
 }
 
@@ -74,12 +79,26 @@ has_header() {  # routine file starts with "ROUTINE NAME"
   first_code_line "$1" | grep -qiE '^ROUTINE[[:space:]]+[%A-Za-z0-9.]+'
 }
 
-is_studio_xml() { head -c 2000 "$ROOT/$1" 2>/dev/null | grep -q '<Export generator='; }
+# iris_servers WHERE < JSON with .mcpServers: one JSON object per IRIS MCP server, with the
+# connection its environment names. Passwords are never read out.
+iris_servers() {
+  jq -c --arg w "$1" '.mcpServers // {} | to_entries[]
+    | select(((.value.command // "") + " " + ((.value.args // []) | join(" "))) | test("iris"; "i"))
+    | {name: .key, scope: $w,
+       env: ((.value.env // {}) | with_entries(select(.key | test("^IRIS_(HOST|WEB_PORT|PORT|NAMESPACE|SCHEME|WEB_PREFIX|USERNAME|TOOLSET|INTEROP_SCM)$"))))}' 2>/dev/null
+}
+
+other_servers() {  # the IRIS MCP servers registered outside this plugin, as JSON lines
+  local cc="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  [[ -f "$ROOT/.mcp.json" ]] && iris_servers .mcp.json <"$ROOT/.mcp.json"
+  [[ -f "$cc" ]] && iris_servers "user scope" <"$cc"
+  [[ -f "$cc" ]] && jq --arg r "$ROOT" '.projects[$r] // {}' "$cc" 2>/dev/null | iris_servers "local scope"
+  return 0
+}
 
 # ---------------------------------------------------------------------------------------------
 detect() {
-  local all f ext top
-  local mac="" cls="" headerless="" xml="" ro="" rootfiles=""
+  local all f ext mac="" cls="" headerless=""
   all=$(list_files)
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
@@ -88,23 +107,19 @@ detect() {
       mac|int|inc) if has_header "$f"; then mac+="$f"$'\n'; else headerless+="$f"$'\n'; fi ;;
       rtn|m) headerless+="$f"$'\n' ;;
       cls) cls+="$f"$'\n' ;;
-      ro|rsa|rou) ro+="$f"$'\n' ;;
-      xml) is_studio_xml "$f" && xml+="$f"$'\n' ;;
-      *) continue ;;
     esac
-    [[ "$f" == */* ]] || rootfiles+="$f"$'\n'
   done <<<"$all"
 
   # Source directories: the top-level folders that hold ObjectScript in a form the hooks take.
   local dirs
   dirs=$(printf '%s%s' "$mac" "$cls" | awk -F/ 'NF > 1 { print $1 }' | sort -u)
 
-  # Test classes and their common package.
+  # Test classes (%UnitTest.TestCase or TestProduction) and their common package.
   local tests="" pkg=""
   if [[ -n "$cls" ]]; then
     tests=$(while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      grep -qiE '^Class[[:space:]]+[%A-Za-z0-9.]+[[:space:]]+Extends[[:space:](]+[^{]*%UnitTest\.TestCase' "$ROOT/$f" &&
+      grep -qiE '^Class[[:space:]]+[%A-Za-z0-9.]+[[:space:]]+Extends[[:space:](]+[^{]*%UnitTest\.(TestCase|TestProduction)' "$ROOT/$f" &&
         sed -nE 's/^Class[[:space:]]+([%A-Za-z0-9.]+).*/\1/p' "$ROOT/$f" | head -1
     done <<<"$cls")
     pkg=$(awk 'NF { n = split($0, p, "."); if (!seen++) { m = n - 1; for (i = 1; i <= m; i++) c[i] = p[i] }
@@ -112,40 +127,34 @@ detect() {
                END { s = ""; for (i = 1; i <= m; i++) s = s (i > 1 ? "." : "") c[i]; print s }' <<<"$tests")
   fi
 
-  # Error trap and log: the most used $ZTRAP/$ETRAP target; %ETN means ^ERRORS.
-  local code trap etn ucaret
-  code=$(printf '%s%s' "$mac" "$headerless" | while IFS= read -r f; do [[ -n "$f" ]] && cat "$ROOT/$f"; done)
-  trap=$(grep -oiE '\$Z?T(RAP)?="[^"]+"' <<<"$code" | sed -E 's/^[^"]*"//; s/"$//' | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}')
-  etn=false; grep -qiE '(BACK|LOG)\^%ETN' <<<"$code" && etn=true
-  # U="^": labels that use U as the $PIECE delimiter expect it set at sign-on.
-  ucaret=false; grep -qiE '\$P(IECE)?\([^,()]+,U[,)]' <<<"$code" && ucaret=true
-
-  # Existing setup.
   local ex=()
-  for f in CLAUDE.md .iris-agentic-dev.toml .claude/iris-legacy.json .claude/settings.json .mcp.json docker-compose.yml; do
+  for f in CLAUDE.md .iris-agentic-dev.toml .claude/iris-dev.json .claude/iris-legacy.json .claude/iis-scm \
+           .claude/settings.json .mcp.json docker-compose.yml; do
     [[ -e "$ROOT/$f" ]] && ex+=("$f")
   done
+  local legacy0=false
+  [[ -f "$LEGACY_CONF" && ! -f "$CONF" ]] && jq -e '.sourceDirs' "$LEGACY_CONF" >/dev/null 2>&1 && legacy0=true
 
   jq -n \
     --arg root "$ROOT" \
     --argjson git "$(git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo true || echo false)" \
+    --argjson svn "$([[ -d "$ROOT/.svn" ]] && echo true || echo false)" \
     --arg name "$(project_name)" \
     --arg dirs "$dirs" --arg mac "$mac" --arg cls "$cls" --arg headerless "$headerless" \
-    --arg xml "$xml" --arg ro "$ro" --arg rootfiles "$rootfiles" --arg tests "$tests" --arg pkg "$pkg" \
-    --arg trap "$trap" --argjson etn "$etn" --argjson ucaret "$ucaret" \
-    --arg existing "$(printf '%s\n' ${ex[@]+"${ex[@]}"})" \
+    --arg tests "$tests" --arg pkg "$pkg" \
+    --arg existing "$(printf '%s\n' ${ex[@]+"${ex[@]}"})" --argjson legacy0 "$legacy0" \
+    --argjson servers "$(other_servers | jq -sc .)" \
     --arg ports "$(free_ports)" '
     def lines: split("\n") | map(select(length > 0));
     {
-      root: $root, git: $git, name: $name,
+      root: $root, git: $git, svn: $svn, name: $name,
       sourceDirs: ($dirs | lines),
       files: { routines: ($mac | lines | length), classes: ($cls | lines | length) },
-      convert: { headerless: ($headerless | lines), studioXml: ($xml | lines), roExports: ($ro | lines) },
-      atRepoRoot: ($rootfiles | lines),
+      headerless: ($headerless | lines),
       tests: { classes: ($tests | lines), package: $pkg },
-      errors: { trap: $trap, etn: $etn },
-      uCaret: $ucaret,
       existing: ($existing | lines),
+      legacyProject: $legacy0,
+      otherServers: $servers,
       dockerPorts: ($ports | split(" ") | {web: (.[0] | tonumber? // null), superserver: (.[1] | tonumber? // null)})
     }'
 }
@@ -164,97 +173,66 @@ free_ports() {  # the first pair 46080+100k / 46972+100k with both ports free
   done
 }
 
-# ---------------------------------------------------------------------------------------------
-convert() {
-  local apply=false f name dest
-  [[ "${1:-}" == --apply ]] && apply=true
-  local d; d=$(detect) || exit 1
-  local n=0
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    name=$(basename "$f"); name=${name%.*}
-    dest="${f%.*}.mac"
-    if $apply; then
-      [[ -e "$ROOT/$dest" && "$dest" != "$f" ]] && { echo "skip  $f: $dest exists"; continue; }
-      { printf 'ROUTINE %s\n' "$name"; cat "$ROOT/$f"; } >"$ROOT/$dest.tmp" && mv "$ROOT/$dest.tmp" "$ROOT/$dest"
-      [[ "$dest" != "$f" ]] && { git -C "$ROOT" rm -q --cached "$f" 2>/dev/null; rm -f "$ROOT/$f"; }
-      echo "added header  $f -> $dest (ROUTINE $name)"
-    else
-      echo "would add a ROUTINE $name header: $f -> $dest"
-    fi
-    n=$((n + 1))
-  done < <(jq -r '.convert.headerless[]' <<<"$d")
-
-  # Studio XML: <Routine name="X" type="MAC|INC|INT"><![CDATA[...]]></Routine> can be extracted
-  # as is; <Class> elements are not UDL and need IRIS to convert.
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    local outdir; outdir="$(dirname "$f")/$(basename "${f%.*}")"
-    if $apply; then
-      mkdir -p "$ROOT/$outdir"
-      awk -v out="$ROOT/$outdir" '
-        match($0, /<Routine name="[^"]+" type="[A-Za-z]+"/) {
-          s = substr($0, RSTART, RLENGTH); split(s, q, "\""); name = q[2]; type = tolower(q[4])
-          file = out "/" name "." type; print "ROUTINE " name (type == "mac" ? "" : " [Type=" toupper(type) "]") > file
-          sub(/.*<!\[CDATA\[/, ""); inr = 1
-          if ($0 == "") next
-        }
-        inr {
-          line = $0; endr = sub(/\]\]><\/Routine>.*/, "", line)
-          if (line != "" || !endr) print line > file
-          if (endr) { inr = 0; close(file); print "extracted " file }
-        }' "$ROOT/$f" | sed "s#$ROOT/##"
-    else
-      echo "would extract the routines of $f into $outdir/ ($(grep -c '<Routine name=' "$ROOT/$f") routines)"
-    fi
-    local nc; nc=$(grep -c '<Class name=' "$ROOT/$f")
-    [[ $nc -gt 0 ]] && echo "needs IRIS: $f has $nc classes in XML form (load it into IRIS, then export UDL; see the bootstrap skill)"
-    n=$((n + 1))
-  done < <(jq -r '.convert.studioXml[]' <<<"$d")
-
-  while IFS= read -r f; do
-    [[ -n "$f" ]] && echo "needs IRIS: $f is a %RO export (load it into IRIS, then export UDL; see the bootstrap skill)"
-  done < <(jq -r '.convert.roExports[]' <<<"$d")
-  [[ $n -gt 0 ]] || echo "nothing to convert"
-}
-
-# ---------------------------------------------------------------------------------------------
-# Anything with "prod" or "prd" in it, "live" as a word, or %SYS. Deliberately broad: a false
-# alarm costs one confirmed flag (--not-production), a miss compiles edits into production.
 looks_like_production() { grep -qiE 'pro?d|(^|[^a-z])live([^a-z]|$)|^%sys$' <<<"$1"; }
 
 # render SRC DEST TAGS: copy a template, substituting the tokens and keeping only the sections
-# whose tag is in TAGS, a space-separated list (<!--docker-->...<!--/docker-->, <!--existing-->,
-# a source-control mode, <!--iristruth--> for none/server/ccr; <!--etn--> when ETN=true).
+# whose tag is in TAGS, a space-separated list. Sections nest: a line is kept only when every
+# section around it is (<!--upload--><!--mirror-->...<!--/mirror--><!--/upload-->).
 render() {
   local src=$1 dest=$2 tags=$3
-  awk -v tags=" $tags " -v etn="$ETN" '
-    /^<!--(docker|existing|etn|client|none|server|ccr|iristruth|sharedclient)-->$/ { tag = substr($0, 5, length($0) - 7); keep = (index(tags, " " tag " ") > 0 || (tag == "etn" && etn == "true")); skip = !keep; next }
-    /^<!--\/(docker|existing|etn|client|none|server|ccr|iristruth|sharedclient)-->$/ { skip = 0; next }
-    !skip' "$src" |
+  awk -v tags=" $tags " '
+    /^<!--[a-z]+-->$/ { t = substr($0, 5, length($0) - 7); n++; k[n] = index(tags, " " t " ") > 0; if (!k[n]) off++; next }
+    /^<!--\/[a-z]+-->$/ { if (n > 0) { if (!k[n]) off--; n-- } next }
+    off == 0' "$src" |
   sed -e "s|__NAME__|$NAME|g" -e "s|__NS__|$NS|g" -e "s|__WEB_PORT__|$WEB_PORT|g" \
       -e "s|__SS_PORT__|$SS_PORT|g" -e "s|__IRIS_TAG__|$IRIS_TAG|g" -e "s|__HOST__|$HOST|g" \
-      -e "s|__TEST_PACKAGE__|$TEST_PKG|g" -e "s|__ERROR_TRAP__|$ERR_TRAP|g" \
-      -e "s|__SRC_DIRS__|$SRC_LIST|g" -e "s|__WHERE__|$WHERE|g" -e "s|__U_NOTE__|$U_NOTE|g" >"$dest"
+      -e "s|__TEST_PACKAGE__|$TEST_PKG|g" -e "s|__SRC_DIRS__|$SRC_LIST|g" \
+      -e "s|__SCM__|$SCM|g" -e "s|__PROVIDER__|$PROVIDER_TEXT|g" >"$dest"
 }
 
 wrote=() kept=()
-put() {  # put TEMPLATE DEST [MODE]: render unless DEST exists
+put() {  # put TEMPLATE DEST [TAGS]: render unless DEST exists
   local dest="$ROOT/$2"
   if [[ -e "$dest" ]]; then kept+=("$2"); return; fi
   mkdir -p "$(dirname "$dest")"
-  render "$1" "$dest" "${3:-$MODE $SCM_TAGS}"
+  render "$1" "$dest" "${3:-$TAGS}"
   [[ -x "$1" ]] && chmod +x "$dest"
   wrote+=("$2")
 }
 
+# iis_scm_value MODE PROVIDER: what .claude/iis-scm and IRIS_INTEROP_SCM say, for the interop
+# skills' hooks and any other reader of the old names. The old value where there is one (files,
+# ccr), so iris-interop-skills 1.x reads it; server and none otherwise (1.x reads those as files,
+# which keeps its write gates on: stricter than needed, never looser).
+iis_scm_value() {
+  case "$1:$2" in
+    client:*) echo files ;;
+    server:CCR) echo ccr ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# settings_merge FILE JQ_FILTER [JQ_ARGS...]: apply a filter to a settings file, creating it
+settings_merge() {
+  local s=$1; shift
+  [[ -f "$s" ]] || echo '{}' >"$s"
+  jq "$@" "$s" >"$s.tmp" && mv "$s.tmp" "$s"
+}
+
+# The permission rules that hide another IRIS server's tools: a deny rule without a tool name
+# hides all of that server's tools, and it reaches teammates through git.
+DENIED_SERVERS='["iris-interop-dev", "iris-agentic-dev"]'
+
+# ---------------------------------------------------------------------------------------------
 write() {
-  MODE="" NS="" HOST="" WEB_PORT="" SS_PORT="" PREFIX="" SCHEME="http" TEST_PKG="" NAME="" IRIS_TAG="2026.2" SCM=""
-  local dirs=() notprod=false pubs=() smatch=() sexclude=()
+  MODE="" NS="" HOST="" WEB_PORT="" SS_PORT="" PREFIX="" SCHEME="http" TEST_PKG="" NAME="" IRIS_TAG="2026.2"
+  SCM="" PROVIDER="" LAYOUT="" WC=""
+  local dirs=() notprod=false pubs=() smatch=() sexclude=() packs=()
   while (($#)); do
     case "$1" in
       --not-production) notprod=true; shift; continue ;;
       --mode) MODE=$2 ;;
+      --pack) packs+=("$2") ;;
       --namespace) NS=$2 ;;
       --host) HOST=$2 ;;
       --web-port) WEB_PORT=$2 ;;
@@ -266,64 +244,98 @@ write() {
       --iris-tag) IRIS_TAG=$2 ;;
       --publish) [[ "$2" =~ ^[A-Za-z0-9._/-]+=.+$ ]] || die "--publish DIR=COMMAND"; pubs+=("$2") ;;
       --source-control) SCM=$2 ;;
+      --provider) PROVIDER=$2 ;;
+      --layout) LAYOUT=$2 ;;
+      --working-copy) WC=$2 ;;
       --sync-match) smatch+=("$2") ;;
       --sync-exclude) sexclude+=("$2") ;;
       *) die "unknown option $1" ;;
     esac
     shift 2 || die "$1 needs a value"
   done
-  git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
-    die "$ROOT is not a git repository. Put the code under git first, so every change the kit and Claude make can be reviewed and undone."
+  [[ -f "$LEGACY_CONF" && ! -f "$CONF" ]] && jq -e '.sourceDirs' "$LEGACY_CONF" >/dev/null 2>&1 &&
+    die "this is an iris-legacy 0.x project (.claude/iris-legacy.json holds its runtime settings): run 'bootstrap.sh migrate' instead of write"
+  git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || [[ -d "$ROOT/.svn" ]] ||
+    die "$ROOT is under neither git nor SVN. Put it under version control first, so every change Claude makes can be reviewed and undone."
+
+  # The packs decide the edit loop: legacy uploads each saved file; interop saves with iris_doc.
+  ((${#packs[@]})) || die "--pack legacy|interop (repeatable): ask the user which skill packs the project uses"
+  local p upload=false
+  for p in "${packs[@]}"; do
+    case "$p" in legacy) upload=true ;; interop) ;; *) die "--pack $p: legacy or interop" ;; esac
+  done
 
   # Where source control lives decides what the files are. Docker is one developer's instance,
   # with the code in git: client. On an existing instance only the user knows, so it is asked.
+  [[ $SCM == ccr ]] && { SCM=server; PROVIDER=${PROVIDER:-CCR}; }
+  [[ $SCM == files ]] && SCM=client
+  [[ $PROVIDER == %Studio.SourceControl.ISC ]] && PROVIDER=CCR
   case "$MODE:$SCM" in
     docker: | docker:client) SCM=client ;;
     docker:*) die "--source-control $SCM: a Docker instance is the developer's own, with the code in git; it is client" ;;
-    existing:client | existing:none | existing:server | existing:ccr) ;;
-    existing:) die "existing mode needs --source-control client|none|server|ccr: ask the user where source control lives (see the bootstrap skill, step 3)" ;;
-    existing:*) die "--source-control $SCM: client, none, server or ccr" ;;
+    existing:client | existing:server | existing:none) ;;
+    existing:) die "existing mode needs --source-control client|server|none: ask the user where source control lives (see the bootstrap skill, step 3)" ;;
+    existing:*) die "--source-control $SCM: client, server or none" ;;
   esac
-  local truth=false
-  [[ $SCM == none || $SCM == server || $SCM == ccr ]] && truth=true
-  ((${#smatch[@]} + ${#sexclude[@]} == 0)) || $truth || die "--sync-match and --sync-exclude are for none, server and ccr"
+  [[ -z "$PROVIDER" || $SCM == server ]] || die "--provider is for server mode"
+  case "$SCM:$LAYOUT" in
+    server:) LAYOUT=separate ;;
+    server:separate | server:inside) ;;
+    server:*) die "--layout $LAYOUT: separate or inside" ;;
+    *:) ;;
+    *) die "--layout is for server mode" ;;
+  esac
+  [[ -z "$WC" || $LAYOUT == separate ]] || die "--working-copy is for server mode with the separate layout"
+  if [[ -n "$WC" ]]; then
+    [[ -d "$WC" ]] || die "--working-copy $WC: not a folder"
+    WC=$(cd "$WC" && pwd -P)
+    case "$WC/" in "$ROOT/"*) die "--working-copy $WC is inside this project: use --layout inside instead" ;; esac
+  fi
+  local truth=false mirror=false
+  [[ $SCM == server || $SCM == none ]] && truth=true
+  $truth && [[ $LAYOUT != inside ]] && mirror=true
+  ((${#smatch[@]} + ${#sexclude[@]} == 0)) || $mirror || die "--sync-match and --sync-exclude are for a local copy of IRIS (server with the separate layout, none)"
   for x in ${smatch[@]+"${smatch[@]}"} ${sexclude[@]+"${sexclude[@]}"}; do
     [[ "$x" =~ ^[%A-Za-z0-9.*?_-]+$ ]] || die "sync pattern '$x': document names, * and ? only"
   done
 
   local d; d=$(detect)
-  ((${#dirs[@]})) || while IFS= read -r x; do [[ -n "$x" ]] && dirs+=("$x"); done < <(jq -r '.sourceDirs[]' <<<"$d")
-  # With IRIS as the truth the code may not be in the repository yet: bootstrap.sh sync takes it.
-  ((${#dirs[@]})) || ! $truth || dirs=(src)
-  ((${#dirs[@]})) || die "no source directory: no ObjectScript with headers in a folder. Run 'bootstrap.sh convert' first, or pass --source-dir."
-  for x in "${dirs[@]}"; do
-    [[ "$x" != . && "$x" != /* && "$x" != *..* && "$x" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--source-dir $x: not a folder inside the project"
-    if [[ ! -d "$ROOT/$x" ]]; then
-      $truth || die "--source-dir $x: not a folder inside the project"
-      mkdir -p "$ROOT/$x"
-    fi
-  done
+  if [[ $LAYOUT == inside ]]; then
+    # No local copy: the folder IS the working copy, and the edit loop has nothing to do.
+    ((${#dirs[@]} == 0)) || die "--source-dir: the inside layout keeps no local copy, the code files here are the working copy's"
+    $upload && say "note: upload-on-save stays off in the inside layout; code changes go through the MCP"
+    upload=false
+  else
+    ((${#dirs[@]})) || while IFS= read -r x; do [[ -n "$x" ]] && dirs+=("$x"); done < <(jq -r '.sourceDirs[]' <<<"$d")
+    # With IRIS as the truth the code may not be in the repository yet: bootstrap.sh sync takes it.
+    ((${#dirs[@]})) || ! $truth || dirs=(src)
+    ((${#dirs[@]})) || die "no source directory: no ObjectScript with headers in a folder. Pass --source-dir (or, for routines without a header, run /iris-legacy:init first)."
+    for x in "${dirs[@]}"; do
+      [[ "$x" != . && "$x" != /* && "$x" != *..* && "$x" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--source-dir $x: not a folder inside the project"
+      if [[ ! -d "$ROOT/$x" ]]; then
+        $truth || die "--source-dir $x: not a folder inside the project"
+        mkdir -p "$ROOT/$x"
+      fi
+    done
+  fi
   [[ -n "$NAME" ]] || NAME=$(jq -r .name <<<"$d")
   [[ -n "$TEST_PKG" ]] || TEST_PKG=$(jq -r '.tests.package' <<<"$d")
-  ERR_TRAP=$(jq -r '.errors.trap' <<<"$d"); ETN=$(jq -r '.errors.etn' <<<"$d")
-  [[ -n "$ERR_TRAP" ]] || ERR_TRAP="the trap label"
 
   case "$MODE" in
     docker)
       [[ -n "$NS" ]] || NS=$(tr 'a-z-' 'A-Z_' <<<"$NAME" | tr -cd 'A-Z0-9_' | cut -c1-20)
       if [[ -z "$WEB_PORT" ]]; then read -r WEB_PORT SS_PORT <<<"$(jq -r '"\(.dockerPorts.web) \(.dockerPorts.superserver)"' <<<"$d")"; fi
       [[ -n "$SS_PORT" && "$SS_PORT" != null ]] || SS_PORT=$((WEB_PORT + 892))
-      HOST=localhost
-      WHERE="in a development IRIS in Docker (\`scripts/up.sh\`)" ;;
+      HOST=localhost ;;
     existing)
-      [[ -n "$NS" && -n "$HOST" && -n "$WEB_PORT" ]] || die "existing mode needs --namespace, --host and --web-port"
-      WHERE="on the shared development instance \`$HOST\`" ;;
+      [[ -n "$NS" && -n "$HOST" && -n "$WEB_PORT" ]] || die "existing mode needs --namespace, --host and --web-port" ;;
     *) die "--mode docker|existing" ;;
   esac
-  [[ -n "$TEST_PKG" ]] || TEST_PKG="$NS.Test"
+  # A package name is letters and digits: a namespace such as APP_DEV gives APPDEV.Test.
+  [[ -n "$TEST_PKG" ]] || TEST_PKG="$(tr -cd 'A-Za-z0-9' <<<"$NS").Test"
 
   if ! $notprod && { looks_like_production "$NS" || looks_like_production "$HOST"; }; then
-    die "'$NS' on '$HOST' looks like production. The kit compiles every edit into the namespace it is given: point it at a development namespace (or, if the user confirms it is not production, pass --not-production)."
+    die "'$NS' on '$HOST' looks like production. iris-dev writes into the namespace it is given: point it at a development namespace (or, if the user confirms it is not production, pass --not-production)."
   fi
   # Validate everything that goes into files, so substitution is safe and nothing odd is written.
   [[ "$NS" =~ ^[A-Za-z][A-Za-z0-9_-]{0,63}$ ]] || die "namespace '$NS': letters, digits, - and _ only"
@@ -333,18 +345,23 @@ write() {
   [[ "$PREFIX" =~ ^[A-Za-z0-9_/-]*$ && "$SCHEME" =~ ^https?$ ]] || die "bad --web-prefix or --scheme"
   [[ "$TEST_PKG" =~ ^[%A-Za-z][A-Za-z0-9.]*$ ]] || die "test package '$TEST_PKG'"
   [[ "$IRIS_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || die "iris tag '$IRIS_TAG'"
-  local trap_re='^[%A-Za-z0-9^ .]+$'
-  [[ "$ERR_TRAP" =~ $trap_re ]] || ERR_TRAP="the trap label"
-  SRC_LIST=$(printf '`%s/`, ' "${dirs[@]}"); SRC_LIST=${SRC_LIST%, }
-  SCM_TAGS=$SCM
-  $truth && SCM_TAGS+=" iristruth"
-  [[ $SCM == client && $MODE == existing ]] && SCM_TAGS+=" sharedclient"
-  U_NOTE=""; [[ "$(jq -r .uCaret <<<"$d")" == true ]] && U_NOTE='. Labels that use `U` as the `$PIECE` delimiter expect `U="^"`, which the sign-on code sets: set it too'
+  [[ "$PROVIDER" =~ ^[%A-Za-z0-9.]*$ ]] || die "provider '$PROVIDER': a class name"
+  if ((${#dirs[@]})); then SRC_LIST=$(printf '`%s/`, ' "${dirs[@]}"); SRC_LIST=${SRC_LIST%, }; else SRC_LIST="(none)"; fi
+  PROVIDER_TEXT=${PROVIDER:-the namespace\'s source-control class}
+  [[ $PROVIDER == CCR ]] && PROVIDER_TEXT="CCR's UI"
+
+  TAGS="$MODE $SCM"
+  $truth && TAGS+=" iristruth"
+  $mirror && TAGS+=" mirror"
+  [[ $LAYOUT == inside ]] && TAGS+=" inside"
+  [[ $SCM == client && $MODE == existing ]] && TAGS+=" sharedclient"
+  [[ $PROVIDER == CCR ]] && TAGS+=" ccr"
+  if $upload; then TAGS+=" upload"; else TAGS+=" noupload"; fi
 
   # The connection file. Docker: the dev stack's fixed credentials. Existing: none in the file.
   if [[ -e "$ROOT/.iris-agentic-dev.toml" ]]; then kept+=(.iris-agentic-dev.toml); else
     {
-      echo "# Where the kit's MCP server and edit hook connect. Written by /iris-legacy:bootstrap."
+      echo "# Where iris-dev's MCP server and edit hooks connect. Written by /iris-dev:bootstrap."
       echo "# This file wins over IRIS_* environment variables for the keys it sets."
       echo "host = \"$HOST\""
       echo "web_port = $WEB_PORT"
@@ -365,83 +382,106 @@ write() {
     wrote+=(.iris-agentic-dev.toml)
   fi
 
-  # The kit config.
-  if [[ -e "$CONF" ]]; then kept+=(.claude/iris-legacy.json); else
+  # The runtime config.
+  if [[ -e "$CONF" ]]; then kept+=(.claude/iris-dev.json); else
     mkdir -p "$ROOT/.claude"
-    local pubjson; pubjson=$(printf '%s\n' ${pubs[@]+"${pubs[@]}"} | jq -Rn '[inputs | select(length > 0) | capture("^(?<dir>[^=]+)=(?<command>.+)$")]')
-    local syncjson; syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
+    local pubjson syncjson
+    pubjson=$(printf '%s\n' ${pubs[@]+"${pubs[@]}"} | jq -Rn '[inputs | select(length > 0) | capture("^(?<dir>[^=]+)=(?<command>.+)$")]')
+    syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
       '{match: ., exclude: $x} | with_entries(select(.value != []))')
-    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --arg trap "$(jq -r .errors.trap <<<"$d")" \
-      --argjson etn "$ETN" --arg c "$NAME-iris" --argjson pub "$pubjson" --arg scm "$SCM" --argjson sync "$syncjson" '{
+    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --arg c "$NAME-iris" --argjson pub "$pubjson" \
+      --arg scm "$SCM" --arg provider "$PROVIDER" --arg layout "$LAYOUT" --arg wc "$WC" --argjson sync "$syncjson" \
+      --argjson packs "$(jq -nc --args '$ARGS.positional' -- "${packs[@]}")" --argjson upload "$upload" '{
         sourceDirs: $ARGS.positional,
         environment: $mode,
         sourceControl: $scm,
-        tests: { package: $pkg },
-        errors: ({ trap: (if $trap == "" then null else $trap end), log: (if $etn then "^ERRORS" else null end) } | with_entries(select(.value != null))),
-        lint: { ascot: true, smells: true },
-        toolset: "routines"
-      } + (if $pub == [] then {} else { publish: $pub } end)
+        packs: ($packs | unique),
+        uploadOnSave: $upload,
+        tests: { package: $pkg }
+      } + (if $provider == "" then {} else { provider: $provider } end)
+        + (if $layout == "" then {} else { layout: $layout } end)
+        + (if $wc == "" then {} else { workingCopy: $wc } end)
+        + (if $pub == [] then {} else { publish: $pub } end)
         + (if $sync == {} then {} else { sync: $sync } end)
-        + (if $mode == "docker" then { container: $c } else {} end)' "${dirs[@]}" >"$CONF"
-    wrote+=(.claude/iris-legacy.json)
+        + (if $mode == "docker" then { container: $c } else {} end)' ${dirs[@]+"${dirs[@]}"} >"$CONF"
+    wrote+=(.claude/iris-dev.json)
   fi
 
-  # CLAUDE.md: replace the kit block, or append it; create the file when there is none.
-  local block; block=$(mktemp); render "$TPL/CLAUDE-block.md" "$block" "$MODE $SCM_TAGS"
-  if [[ -f "$ROOT/CLAUDE.md" ]] && grep -q '^<!-- iris-legacy:begin' "$ROOT/CLAUDE.md"; then
-    awk -v b="$block" '/^<!-- iris-legacy:begin/ { while ((getline l < b) > 0) print l; skip = 1; next }
-                       /^<!-- iris-legacy:end -->/ { skip = 0; next } !skip' "$ROOT/CLAUDE.md" >"$ROOT/CLAUDE.md.tmp" &&
+  # CLAUDE.md: replace the iris-dev block, or append it; create the file when there is none.
+  local block; block=$(mktemp); render "$TPL/CLAUDE-block.md" "$block" "$TAGS"
+  if [[ -f "$ROOT/CLAUDE.md" ]] && grep -q '^<!-- iris-dev:begin' "$ROOT/CLAUDE.md"; then
+    awk -v b="$block" '/^<!-- iris-dev:begin/ { while ((getline l < b) > 0) print l; skip = 1; next }
+                       /^<!-- iris-dev:end -->/ { skip = 0; next } !skip' "$ROOT/CLAUDE.md" >"$ROOT/CLAUDE.md.tmp" &&
       mv "$ROOT/CLAUDE.md.tmp" "$ROOT/CLAUDE.md"
-    wrote+=("CLAUDE.md (kit block replaced)")
+    wrote+=("CLAUDE.md (iris-dev block replaced)")
   elif [[ -f "$ROOT/CLAUDE.md" ]]; then
-    { echo; cat "$block"; } >>"$ROOT/CLAUDE.md"; wrote+=("CLAUDE.md (kit block appended)")
+    { echo; cat "$block"; } >>"$ROOT/CLAUDE.md"; wrote+=("CLAUDE.md (iris-dev block appended)")
   else
     { echo "# $NAME"; echo; echo "<!-- What the application does, for whoever works on it: fill in. -->"; echo; cat "$block"; } >"$ROOT/CLAUDE.md"
     wrote+=(CLAUDE.md)
   fi
   rm -f "$block"
 
-  # .claude/settings.json: the marketplace and plugin for teammates, and the permissions.
-  local repo s="$ROOT/.claude/settings.json"
+  # .claude/settings.json: the marketplace and plugins for teammates, the permissions, and the
+  # guard of the server-mode layout.
+  local repo s="$ROOT/.claude/settings.json" plugins
   repo=$(jq -r '.repository' "$KIT/.claude-plugin/plugin.json" | sed -E 's#^https://github.com/##; s#\.git$##')
-  [[ -f "$s" ]] || echo '{}' >"$s"
-  jq --arg repo "$repo" --slurpfile p "$TPL/permissions.json" '
-    .extraKnownMarketplaces["iris-legacy-kit"] = { source: { source: "github", repo: $repo } }
-    | .enabledPlugins["iris-legacy@iris-legacy-kit"] = true
+  plugins=$(jq -nc --args '["iris-dev"] + ($ARGS.positional | map(if . == "legacy" then "iris-legacy" else "iris-interop-skills" end))' -- "${packs[@]}")
+  settings_merge "$s" --arg repo "$repo" --arg m "$MARKETPLACE" --argjson plugins "$plugins" \
+    --slurpfile p "$TPL/permissions.json" --argjson denied "$DENIED_SERVERS" '
+    .extraKnownMarketplaces[$m] = { source: { source: "github", repo: $repo } }
+    | reduce $plugins[] as $x (.; .enabledPlugins["\($x)@\($m)"] = true)
     | .permissions.allow = (((.permissions.allow // []) + $p[0].allow) | unique)
-    | .permissions.deny = (((.permissions.deny // []) + $p[0].deny) | unique)' "$s" >"$s.tmp" && mv "$s.tmp" "$s"
-  # CCR: the MCP server and the iris-interop-skills hooks switch on IRIS_INTEROP_SCM; settings env
-  # reaches both once the folder is trusted, .claude/iis-scm before that (iris-interop-dev#417).
-  if [[ $SCM == ccr ]]; then
-    jq '.env.IRIS_INTEROP_SCM = "ccr"' "$s" >"$s.tmp" && mv "$s.tmp" "$s"
-    if [[ -e "$ROOT/.claude/iis-scm" ]]; then kept+=(.claude/iis-scm); else
-      printf '%s\n' '# Source control: CCR (written by /iris-legacy:bootstrap; read by iris-interop-dev and iris-interop-skills)' ccr >"$ROOT/.claude/iis-scm"
+    | .permissions.deny = (((.permissions.deny // []) + $p[0].deny + ($denied | map("mcp__" + .))) | unique)'
+  if [[ $LAYOUT == inside ]]; then
+    settings_merge "$s" '.permissions.deny = (((.permissions.deny // []) +
+      (["cls", "mac", "int", "inc"] | map("Edit(./**/*." + . + ")", "Write(./**/*." + . + ")"))) | unique)'
+  fi
+  if [[ -n "$WC" ]]; then
+    # An absolute path in a permission rule starts with //.
+    local wcr; wcr="/$(npath "$WC")"
+    settings_merge "$s" --arg wc "$(npath "$WC")" --arg r "$wcr" '
+      .permissions.additionalDirectories = (((.permissions.additionalDirectories // []) + [$wc]) | unique)
+      | .permissions.deny = (((.permissions.deny // []) + ["Edit(\($r)/**)", "Write(\($r)/**)"]) | unique)'
+  fi
+  # The source-control mode for the interop skills' hooks (they read the environment, or this file
+  # in a folder not yet trusted) and for any IRIS MCP server started outside iris-dev. iris-dev's
+  # own server takes it from .claude/iris-dev.json.
+  local v; v=$(iis_scm_value "$SCM" "$PROVIDER")
+  if [[ $v == files ]]; then
+    settings_merge "$s" 'del(.env.IRIS_INTEROP_SCM) | if .env == {} then del(.env) else . end'
+  else
+    settings_merge "$s" --arg v "$v" '.env.IRIS_INTEROP_SCM = $v'
+    if [[ -e "$ROOT/.claude/iis-scm" ]] && [[ "$(grep -v '^#' "$ROOT/.claude/iis-scm" | tr -d '[:space:]')" == "$v" ]]; then
+      kept+=(.claude/iis-scm)
+    else
+      printf '%s\n' "# Source control: $SCM${PROVIDER:+ ($PROVIDER)} (written by /iris-dev:bootstrap; read by iris-interop-dev and iris-interop-skills)" "$v" >"$ROOT/.claude/iis-scm"
       wrote+=(.claude/iis-scm)
     fi
   fi
   wrote+=(".claude/settings.json (merged)")
 
-  # .gitignore lines. Under source control in IRIS (server, ccr) the local copy is IRIS's code,
-  # kept out of git.
+  # .gitignore lines. Under source control in IRIS (server) the local copy is IRIS's code, kept
+  # out of git.
+  local g="$ROOT/.gitignore" line added=0
   gitignore_lines() {
     cat "$TPL/gitignore"
     [[ $MODE == docker ]] && cat "$TPL/gitignore-docker"
-    if [[ $SCM == server || $SCM == ccr ]]; then printf '/%s/\n' "${dirs[@]}"; fi
+    if [[ $SCM == server ]] && ((${#dirs[@]})); then printf '/%s/\n' "${dirs[@]}"; fi
     return 0
   }
-  local g="$ROOT/.gitignore" line added=0
   touch "$g"
   while IFS= read -r line; do
     [[ -n "$line" && "$line" != \#* ]] || continue
     grep -qxF "$line" "$g" && continue
-    # The heading only once: a line that a later kit version adds goes at the end, without a second heading.
-    [[ $added == 0 ]] && ! grep -qxF '# iris-legacy kit' "$g" && printf '\n# iris-legacy kit\n' >>"$g"
+    # The heading only once: a line that a later version adds goes at the end, without a second heading.
+    [[ $added == 0 ]] && ! grep -qxF '# iris-dev' "$g" && printf '\n# iris-dev\n' >>"$g"
     echo "$line" >>"$g"; added=1
   done < <(gitignore_lines)
   [[ $added == 1 ]] && wrote+=(".gitignore (lines added)")
   local tracked=""
-  if [[ $SCM == server || $SCM == ccr ]]; then
-    tracked=$(cd "$ROOT" && git ls-files -- "${dirs[@]}" | head -1)
+  if [[ $SCM == server ]] && ((${#dirs[@]})); then
+    tracked=$(cd "$ROOT" && git ls-files -- "${dirs[@]}" 2>/dev/null | head -1)
   fi
 
   # The Docker stack.
@@ -454,40 +494,89 @@ write() {
     done < <(find "$TPL/docker" -type f | sort)
   fi
 
-  # Other IRIS servers that start beside the kit's: the project's .mcp.json, and the user and local
-  # scopes in Claude Code's own config. The deny rules from the permissions template hide the
-  # standard names; any other name is for the user to remove or deny.
-  local cc="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" others denied name where
-  iris_servers() {  # iris_servers WHERE < JSON with .mcpServers: "NAME<TAB>WHERE" per IRIS server
-    jq -r --arg w "$1" '.mcpServers // {} | to_entries[]
-      | select(((.value.command // "") + " " + ((.value.args // []) | join(" "))) | test("iris"; "i"))
-      | "\(.key)\t\($w)"' 2>/dev/null
-  }
-  others=$({
-    [[ -f "$ROOT/.mcp.json" ]] && iris_servers .mcp.json <"$ROOT/.mcp.json"
-    [[ -f "$cc" ]] && iris_servers "user scope" <"$cc"
-    [[ -f "$cc" ]] && jq --arg r "$ROOT" '.projects[$r] // {}' "$cc" 2>/dev/null | iris_servers "local scope"
-  })
-  denied=$(jq -r '.deny[] | select(startswith("mcp__")) | ltrimstr("mcp__")' "$TPL/permissions.json")
-
   echo "Written:"; printf '  %s\n' "${wrote[@]}"
   ((${#kept[@]})) && { echo "Kept (already there, not changed):"; printf '  %s\n' "${kept[@]}"; }
+  local name where
   while IFS=$'\t' read -r name where; do
     [[ -n "$name" ]] || continue
-    if grep -qxF "$name" <<<"$denied"; then
-      echo "Note: the IRIS MCP server $name ($where) also starts here; the deny rule in .claude/settings.json hides its tools, so Claude sees only the kit's."
+    if jq -e --arg n "$name" 'index($n)' <<<"$DENIED_SERVERS" >/dev/null; then
+      echo "Note: the IRIS MCP server $name ($where) also starts here; the deny rule in .claude/settings.json hides its tools, so Claude sees only iris-dev's. Offer to remove it (claude mcp remove $name)."
     else
-      echo "Note: the IRIS MCP server $name ($where) also starts here, and the kit provides one. Remove it, or add \"mcp__$name\" to permissions.deny in .claude/settings.json."
+      echo "Note: the IRIS MCP server $name ($where) also starts here, and iris-dev provides one. Remove it, or add \"mcp__$name\" to permissions.deny in .claude/settings.json."
     fi
-  done <<<"$others"
+  done < <(other_servers | jq -r '"\(.name)\t\(.scope)"')
   [[ -n "$tracked" ]] && echo "Note: git already tracks files in $SRC_LIST, and with source control in IRIS the local copy stays out of git. Ask the user before untracking them (git rm -r --cached ...): .gitignore does not untrack them."
-  $truth && echo "With IRIS as the truth ($SCM): once connected, run bootstrap.sh sync to take the local copy from IRIS."
+  $mirror && echo "With IRIS as the truth ($SCM): once connected, run bootstrap.sh sync to take the local copy from IRIS."
+  [[ $SCM == none ]] && echo "Then propose a first commit of the copy (its baseline); the developer decides."
+  local pk
+  for pk in "${packs[@]}"; do
+    [[ $pk == legacy ]] && echo "Next for the legacy pack: /iris-legacy:init (routine conversion, test and error settings, baseline)."
+  done
   if [[ $MODE == existing ]]; then
     echo "Next: each developer sets IRIS_USERNAME and IRIS_PASSWORD in .claude/settings.local.json:"
     echo '  { "env": { "IRIS_USERNAME": "...", "IRIS_PASSWORD": "..." } }   (then restart Claude Code)'
   else
     echo "Next: scripts/up.sh (Docker must be running), then bootstrap.sh prove."
   fi
+  echo "Nothing is committed: review with git status and git diff."
+}
+
+# ---------------------------------------------------------------------------------------------
+# migrate: an iris-legacy 0.x project becomes an iris-dev project with the legacy pack.
+migrate() {
+  [[ -f "$LEGACY_CONF" ]] || die "no .claude/iris-legacy.json: nothing to migrate (use write)"
+  [[ -f "$CONF" ]] && die ".claude/iris-dev.json exists: this project is already migrated"
+  jq -e '.sourceDirs' "$LEGACY_CONF" >/dev/null 2>&1 || die ".claude/iris-legacy.json holds no runtime settings (no sourceDirs): nothing to migrate"
+  local changed=()
+  # The runtime keys move; ccr becomes server with provider CCR. What stays is the legacy pack's.
+  jq '{
+      sourceDirs, environment,
+      sourceControl: ((.sourceControl // "client") | if . == "ccr" then "server" else . end),
+      packs: ["legacy"], uploadOnSave: true
+    }
+    + (if .sourceControl == "ccr" then { provider: "CCR" } else {} end)
+    + (if (.sourceControl // "") == "server" or .sourceControl == "ccr" then { layout: "separate" } else {} end)
+    + ({ tests, container, publish, sync, toolset } | with_entries(select(.value != null)))' "$LEGACY_CONF" >"$CONF" ||
+    { rm -f "$CONF"; die "could not read .claude/iris-legacy.json"; }
+  changed+=(".claude/iris-dev.json (written from .claude/iris-legacy.json)")
+  jq '{ tests, errors, lint } | with_entries(select(.value != null))' "$LEGACY_CONF" >"$LEGACY_CONF.tmp" &&
+    mv "$LEGACY_CONF.tmp" "$LEGACY_CONF"
+  changed+=(".claude/iris-legacy.json (runtime keys removed; tests, errors and lint kept)")
+
+  # Per-developer state: gitignored, so each developer's next migrate moves their own.
+  if [[ -f "$ROOT/.claude/iris-legacy-sync.json" && ! -e "$ROOT/$SYNC_STORE" ]]; then
+    mv "$ROOT/.claude/iris-legacy-sync.json" "$ROOT/$SYNC_STORE"; changed+=("$SYNC_STORE (moved)")
+  fi
+  if [[ -d "$ROOT/.claude/iris-legacy-conflicts" && ! -e "$ROOT/$CONFLICTS" ]]; then
+    mv "$ROOT/.claude/iris-legacy-conflicts" "$ROOT/$CONFLICTS"; changed+=("$CONFLICTS (moved)")
+  fi
+
+  # Settings: the new marketplace and plugins, the tool names of iris-dev's server.
+  local s="$ROOT/.claude/settings.json" repo
+  repo=$(jq -r '.repository' "$KIT/.claude-plugin/plugin.json" | sed -E 's#^https://github.com/##; s#\.git$##')
+  if [[ -f "$s" ]]; then
+    settings_merge "$s" --arg repo "$repo" --arg m "$MARKETPLACE" --slurpfile p "$TPL/permissions.json" '
+      del(.extraKnownMarketplaces["iris-legacy-kit"])
+      | (.extraKnownMarketplaces // {}) as $k | .extraKnownMarketplaces = ($k + { ($m): { source: { source: "github", repo: $repo } } })
+      | del(.enabledPlugins["iris-legacy@iris-legacy-kit"])
+      | .enabledPlugins["iris-dev@\($m)"] = true | .enabledPlugins["iris-legacy@\($m)"] = true
+      | .permissions.allow = (((.permissions.allow // []) | map(sub("^mcp__plugin_iris-legacy_iris__"; "mcp__plugin_iris-dev_iris__"))) + $p[0].allow | unique)'
+    changed+=(".claude/settings.json (marketplace $MARKETPLACE, plugins iris-dev and iris-legacy, tool names mcp__plugin_iris-dev_iris__*)")
+  fi
+  # .gitignore: the new state paths beside the old ones.
+  local g="$ROOT/.gitignore" line added=0
+  touch "$g"
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    grep -qxF "$line" "$g" && continue
+    [[ $added == 0 ]] && ! grep -qxF '# iris-dev' "$g" && printf '\n# iris-dev\n' >>"$g"
+    echo "$line" >>"$g"; added=1
+  done <"$TPL/gitignore"
+  [[ $added == 1 ]] && changed+=(".gitignore (iris-dev lines added)")
+
+  echo "Migrated from iris-legacy 0.x:"; printf '  %s\n' "${changed[@]}"
+  echo "Next: install iris-dev and iris-legacy from the $MARKETPLACE marketplace (each developer, once per clone),"
+  echo "then run /iris-dev:bootstrap again to rewrite the CLAUDE.md blocks, and /iris-legacy:init for the legacy block."
   echo "Nothing is committed: review with git status and git diff."
 }
 
@@ -501,7 +590,7 @@ prove() {
   [[ -f "$ROOT/.iris-agentic-dev.toml" && -f "$CONF" ]] || die "run 'bootstrap.sh write' first"
 
   CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-}" "$KIT/scripts/setup.sh" --check >/dev/null 2>&1 &&
-    ok "tools installed" || { no "tools installed (run /iris-legacy:setup)"; echo "TESTS: $fails failed"; return 1; }
+    ok "tools installed" || { no "tools installed (run /iris-dev:setup)"; echo "TESTS: $fails failed"; return 1; }
 
   local host port ns user pass prefix scheme base
   host=$(toml host); port=$(toml web_port); ns=$(toml namespace); prefix=$(toml web_prefix); scheme=$(toml scheme)
@@ -530,9 +619,11 @@ prove() {
   # it for a change request): check the listing the sync reads instead, and leave the edit loop to
   # the first real edit.
   local scm; scm=$(scm_mode)
-  if [[ $scm == server || $scm == ccr ]]; then
-    if "$KIT/scripts/sync.sh" --check >/dev/null 2>"$PROVE_JAR.err"; then
-      ok "the namespace's documents can be listed for the local copy (sourceControl $scm: no probe is written, the namespace's hooks would record it)"
+  if [[ $scm == server ]]; then
+    if [[ "$(conf .layout)" == inside ]]; then
+      ok "no probe and no local copy (sourceControl server, inside layout: code changes go through the MCP)"
+    elif "$KIT/scripts/sync.sh" --check >/dev/null 2>"$PROVE_JAR.err"; then
+      ok "the namespace's documents can be listed for the local copy (sourceControl server: no probe is written, the namespace's hooks would record it)"
     else
       no "sync --check: $(tail -1 "$PROVE_JAR.err")"
     fi
@@ -540,17 +631,22 @@ prove() {
     echo "TESTS: $fails failed"
     [[ $fails == 0 ]]; return
   fi
+  if ! upload_on_save; then
+    ok "no edit-hook probe: upload-on-save is off (interop), so the agent saves with iris_doc and the MCP server checks each put"
+    echo "TESTS: $fails failed"
+    [[ $fails == 0 ]]; return
+  fi
 
   # The probe goes through the plugin's edit hook exactly as Claude Code calls it.
   local dir name file payload out rc
-  dir=$(source_dirs | head -1); name="ZZKITPROBE$$"; file="$ROOT/$dir/$name.mac"
+  dir=$(source_dirs | head -1); name="ZZIRISDEVPROBE$$"; file="$ROOT/$dir/$name.mac"
   [[ -e "$file" ]] && die "$file exists"
   PROBE_FILE=$file
   payload=$(jq -nc --arg f "$file" --arg c "$ROOT" '{hook_event_name: "PostToolUse", tool_name: "Write", tool_input: {file_path: $f}, cwd: $c}')
-  printf 'ROUTINE %s\n%s ; iris-legacy kit probe, deleted again by bootstrap.sh prove\n quit\n' "$name" "$name" >"$file"
+  printf 'ROUTINE %s\n%s ; iris-dev probe, deleted again by bootstrap.sh prove\n quit\n' "$name" "$name" >"$file"
   out=$("$KIT/scripts/post-edit.sh" <<<"$payload" 2>&1); rc=$?
   [[ $rc == 0 && "$out" == *"no errors"* ]] && ok "a probe routine compiles through the edit hook" || no "probe compile: rc=$rc $out"
-  printf 'ROUTINE %s\n%s ; iris-legacy kit probe\n set x=(1\n quit\n' "$name" "$name" >"$file"
+  printf 'ROUTINE %s\n%s ; iris-dev probe\n set x=(1\n quit\n' "$name" "$name" >"$file"
   out=$("$KIT/scripts/post-edit.sh" <<<"$payload" 2>&1); rc=$?
   [[ $rc == 2 && "$out" == *"$name"* ]] && ok "a compile error comes back as a hook error (exit 2)" || no "broken probe: rc=$rc $out"
   c=$(http -X DELETE "$base/v1/$ns/doc/$name.mac")
@@ -565,35 +661,12 @@ prove() {
 }
 
 # ---------------------------------------------------------------------------------------------
-baseline() {
-  [[ -f "$CONF" ]] || die "run 'bootstrap.sh write' first"
-  local dirs=() d ascot smells gm out="$ROOT/.claude/iris-legacy-baseline.json"
-  while IFS= read -r d; do [[ -n "$d" ]] && dirs+=("$d"); done < <(source_dirs)
-  ascot=$("$KIT/scripts/lint.sh" 2>/dev/null | grep -oE '^(error|warning|information|hint): .*\[A[0-9]+\]' | grep -oE 'A[0-9]+' | sort | uniq -c |
-          awk '{ printf "%s\"%s\":%s", (NR > 1 ? "," : ""), $2, $1 }')
-  if [[ -x "$BIN/ast-grep" ]]; then
-    smells=$(cd "$ROOT" && "$BIN/ast-grep" scan -c "$(sg_config)" --custom-languages allow --json=compact "${dirs[@]}" 2>/dev/null |
-             jq -c 'group_by(.ruleId) | map({key: .[0].ruleId, value: length}) | from_entries')
-  fi
-  gm=$("$KIT/scripts/globalmap.sh" --json 2>/dev/null | jq -c '{files: (.files | length), references: (.references | length),
-        globals: (.references | map(select(.glob != "")) | group_by(.glob) | map({key: .[0].glob, value: length}) | from_entries)}')
-  jq -n --argjson a "{${ascot}}" --argjson s "${smells:-null}" --argjson g "${gm:-null}" \
-    --arg date "$(date +%Y-%m-%d)" --slurpfile v "$KIT/versions.json" '{
-      date: $date,
-      tools: ($v[0] | with_entries(.value = .value.version)),
-      ascot: $a, smells: $s, globalMap: $g
-    }' >"$out"
-  say "baseline written to ${out#"$ROOT"/}"
-  jq . "$out"
-}
-
-# ---------------------------------------------------------------------------------------------
 scm_class() {
   local c=${1:-}
   case "$c" in
-    "") jq -n '{class: "", suggests: ["client", "none"], why: "no source-control class in this namespace: either git on the developers'"'"' machines (client) or no source control at all (none). Ask the user which."}' ;;
-    %Studio.SourceControl.ISC) jq -n --arg c "$c" '{class: $c, suggests: ["ccr"], why: "the namespace runs CCR'"'"'s source-control hooks"}' ;;
-    *) jq -n --arg c "$c" '{class: $c, suggests: ["server"], why: "the namespace has source-control hooks (\($c)): every save goes through them"}' ;;
+    "") jq -n '{class: "", suggests: ["client", "none"], provider: "", why: "no source-control class in this namespace: either git on the developers'"'"' machines (client) or no source control at all (none). Ask where people edit today: in IRIS means none, local files they upload means client."}' ;;
+    %Studio.SourceControl.ISC) jq -n --arg c "$c" '{class: $c, suggests: ["server"], provider: "CCR", why: "the namespace runs CCR'"'"'s source-control hooks"}' ;;
+    *) jq -n --arg c "$c" '{class: $c, suggests: ["server"], provider: $c, why: "the namespace has source-control hooks (\($c)): every save goes through them"}' ;;
   esac
 }
 
@@ -601,9 +674,8 @@ case "$MODE_ARG" in
   detect) detect ;;
   scm-class) scm_class "$@" ;;
   sync) exec "$KIT/scripts/sync.sh" "$@" ;;
-  convert) convert "$@" ;;
   write) write "$@" ;;
+  migrate) migrate ;;
   prove) prove ;;
-  baseline) baseline ;;
-  *) sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
+  *) sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac

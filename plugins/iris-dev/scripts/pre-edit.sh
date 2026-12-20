@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Claude Code PreToolUse hook (Write|Edit|MultiEdit), when IRIS holds the truth (sourceControl
-# none, server or ccr): make sure the edit starts from the version IRIS holds. Acts only in a kit
-# project, on an ObjectScript file in a source dir; silent everywhere else.
+# server or none): make sure the edit starts from the version IRIS holds. Acts only in an iris-dev
+# project, on an ObjectScript file in a source dir; silent everywhere else. It runs whatever the
+# skill packs: an edit that starts from a stale copy is wrong for legacy and interop work alike.
 #
 #   the copy is IRIS's current version, or a new document        exit 0, the edit goes ahead
 #   IRIS has a newer version and the copy has no local edits     the file now holds IRIS's
@@ -9,7 +10,7 @@
 #                                                                read it again and redo the edit
 #   both changed                                                 the file now holds IRIS's
 #                                                                version, the local edits are in
-#                                                                .claude/iris-legacy-conflicts/yours/;
+#                                                                .claude/iris-dev-conflicts/yours/;
 #                                                                exit 2
 #   IRIS does not answer                                         exit 2: an edit must not start
 #                                                                from a copy that may be stale
@@ -32,7 +33,7 @@ in_dirs "$dir" "$(source_dirs)" || exit 0
 
 IID="$BIN/iris-interop-dev$EXE"
 if [[ ! -x "$IID" ]]; then
-  echo "$file cannot be checked against IRIS: the kit's tools are not installed. Run /iris-legacy:setup." >&2
+  echo "$file cannot be checked against IRIS: iris-dev's tools are not installed. Run /iris-dev:setup." >&2
   exit 2
 fi
 [[ -f "$ROOT/.iris-agentic-dev.toml" ]] || exit 0

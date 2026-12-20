@@ -1,42 +1,41 @@
-# Shared by the kit's hooks and scripts (sourced, not run): where the project, its kit config and
-# the pinned tools are.
+# Shared by iris-dev's hooks and scripts (sourced, not run): where the project, its runtime config
+# and the pinned tools are.
 #
 #   ROOT   the project root: $CLAUDE_PROJECT_DIR, else the current directory (symlinks resolved)
-#   CONF   the project's kit config, .claude/iris-legacy.json; a project without it is not a
-#          kit project, and the hooks leave it alone
+#   CONF   the project's runtime config, .claude/iris-dev.json; a project without it is not an
+#          iris-dev project, and the hooks leave it alone
 #   KIT    the plugin root (this script's parent directory)
 #   BIN    the tools installed by setup.sh, under $CLAUDE_PLUGIN_DATA; also last on the PATH, for
 #          the pinned jq and uv on a machine that has none
 #   EXE    the tools' file suffix: .exe on Windows, else empty
 #
-# Kit config, written by bootstrap.sh write (all keys optional except sourceDirs):
+# Runtime config, written by bootstrap.sh write (all keys optional except sourceDirs):
 #   {
-#     "sourceDirs": ["src"],                                  ObjectScript the hooks upload and lint
-#     "environment": "docker" | "existing",                   where IRIS runs (bootstrap step 3)
-#     "tests": {"package": "App.Test"},                       the project's %UnitTest package
-#     "errors": {"trap": "ERR^APPUTL", "log": "^ERRORS"},     the error trap the code uses, its log
-#     "container": "app-iris",                                docker: the IRIS container
-#     "publish": [{"dir": "ui", "command": "scripts/ui.sh"}], run after an edit under dir
-#     "lint": {"ascot": true, "smells": true, "ascotCodes": ["A6851", ...],
-#              "ascotIris": ["decl/app.d.json"]},                   declarations asked first
-#     "toolset": "routines",                                  the MCP server's profile (mcp.py)
-#     "sourceControl": "client" | "none" | "server" | "ccr",  where source control lives
-#                                                             (bootstrap step 3; absent: client)
+#     "sourceDirs": ["src"],                       ObjectScript the edit loop checks and uploads
+#     "environment": "docker" | "existing",        where IRIS runs
+#     "container": "app-iris",                     docker: the IRIS container
+#     "sourceControl": "client" | "server" | "none",   where source control lives (absent: client)
+#     "provider": "CCR" | "<class>",               server: the namespace's source-control class
 #     "sync": {"match": ["App*"], "exclude": ["App.Old.*"]}   which IRIS documents the local copy
-#                                                             holds (none, server, ccr)
+#                                                  holds (server, none)
+#     "packs": ["legacy", "interop"],              the skill packs this project uses
+#     "toolset": "routines",                       the MCP server's profile; default from packs
+#     "uploadOnSave": true,                        upload and compile each saved file (legacy pack)
+#     "publish": [{"dir": "ui", "command": "scripts/ui.sh"}]   run after an edit under dir
 #   }
 #
 # sourceControl, and what the hooks do with it:
-#   client   git on the developer's machine; the files are the truth. On a shared instance an
-#            upload is checked: a document someone changed in IRIS since this copy last uploaded
-#            it is not overwritten (its IRIS version goes to $CONFLICTS).
-#   none     no source control at all; IRIS holds the truth, the files are a copy committed to git
-#            as its history. Before an edit the copy is refreshed from IRIS; a save never
-#            overwrites a version saved in IRIS since the copy was taken.
-#   server   source-control hooks in IRIS (a %Studio.SourceControl class); as none, and the copy
-#            stays out of git.
-#   ccr      InterSystems CCR (%Studio.SourceControl.ISC): as server, plus IRIS_INTEROP_SCM=ccr for
-#            the MCP server and the iris-interop-skills hooks.
+#   client   git on the developer's machine; the files are the truth. With uploadOnSave, each save
+#            is uploaded; on a shared instance the upload is checked, and a document someone
+#            changed in IRIS since this copy last uploaded it is not overwritten (its IRIS version
+#            goes to $CONFLICTS).
+#   server   source-control hooks in IRIS (a %Studio.SourceControl class: CCR, an SVN class,
+#            another); IRIS is the truth and the local copy stays out of git. Before an edit the
+#            copy is refreshed from IRIS; a save never overwrites a version saved in IRIS since the
+#            copy was taken.
+#   none     no source control at all; IRIS is the truth, as server, and the copy is committed to
+#            git as its history (the developer commits; nothing commits on its own).
+# The value "ccr" of iris-legacy 0.9 reads as server with provider CCR, "files" as client.
 
 # Windows: the hooks run in Git Bash (Git for Windows), where Claude Code's paths (C:/Users/...)
 # become /c/Users/..., the form bash compares and globs. npath turns one back for a file that a
@@ -54,20 +53,18 @@ esac
 upath() { if [[ -n "$WINDOWS" ]]; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 # npath PATH: a path as a native program reads it from a file (C:/Users/... on Windows)
 npath() { if [[ -n "$WINDOWS" ]]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
-# The Python uv runs the global map on: its one dependency, tree-sitter 0.26.0, has wheels for 3.10
-# to 3.14 only, and building it from source needs a C compiler. setup.sh makes sure there is one.
-PY_REQ='>=3.10,<3.15'
-# The grammar wheel's library, which ast-grep loads: a .pyd (a DLL) in the Windows wheel.
-GRAMMAR_LIB=_binding.abi3.so
-[[ -n "$WINDOWS" ]] && GRAMMAR_LIB=_binding.pyd
+# The Python uv runs the MCP launcher (mcp.py) on.
+PY_REQ='>=3.9'
 
 ROOT="$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null && pwd -P)"
-CONF="$ROOT/.claude/iris-legacy.json"
+CONF="$ROOT/.claude/iris-dev.json"
+# iris-legacy 0.x kept the runtime settings in its own config; bootstrap.sh migrate splits it.
+LEGACY_CONF="$ROOT/.claude/iris-legacy.json"
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BIN="${CLAUDE_PLUGIN_DATA:-/nonexistent}/bin"
 PATH="$PATH:$BIN"
 
-# conf JQ_FILTER: read the kit config; empty output when the key or the file is missing
+# conf JQ_FILTER: read the runtime config; empty output when the key or the file is missing
 conf() { [[ -f "$CONF" ]] && jq -r "$1 // empty" "$CONF" 2>/dev/null; }
 
 # source_dirs: the configured source directories, one per line, relative to ROOT
@@ -75,24 +72,39 @@ source_dirs() { conf '.sourceDirs[]?'; }
 
 # The sync store (what IRIS version each local copy came from) and where an IRIS version that
 # could not be applied goes. Both are per developer and gitignored.
-SYNC_STORE=.claude/iris-legacy-sync.json
-CONFLICTS=.claude/iris-legacy-conflicts
+SYNC_STORE=.claude/iris-dev-sync.json
+CONFLICTS=.claude/iris-dev-conflicts
 
-# scm_mode: the project's sourceControl, client when unset
-scm_mode() { local m; m=$(conf .sourceControl); echo "${m:-client}"; }
+# scm_mode: client, server or none. An old value keeps its meaning (ccr: server, files: client);
+# anything else is client, the mode in which the hooks never take a version from IRIS over a file.
+scm_mode() {
+  case "$(conf .sourceControl)" in
+    server | ccr) echo server ;;
+    none) echo none ;;
+    *) echo client ;;
+  esac
+}
 
-# iris_truth: 0 when IRIS holds the truth (none, server, ccr)
-iris_truth() { case "$(scm_mode)" in none | server | ccr) return 0 ;; *) return 1 ;; esac; }
+# scm_provider: the namespace's source-control provider in server mode ("CCR" for the old ccr)
+scm_provider() {
+  local p; p=$(conf .provider)
+  [[ -z "$p" && "$(conf .sourceControl)" == ccr ]] && p=CCR
+  echo "$p"
+}
+
+# iris_truth: 0 when IRIS holds the truth (server, none)
+iris_truth() { [[ "$(scm_mode)" != client ]]; }
+
+# upload_on_save: 0 when each saved file is uploaded and compiled (the legacy pack's edit loop)
+upload_on_save() { [[ "$(conf .uploadOnSave)" == true ]]; }
 
 # sync_flags: the arguments `iris-interop-dev hook post-edit` takes for this project, one per line.
 # Docker (one developer, client) needs none: the upload overwrites, as it always has.
 sync_flags() {
   if iris_truth; then
-    printf '%s
-' --sync-store "$SYNC_STORE" --truth iris
+    printf '%s\n' --sync-store "$SYNC_STORE" --truth iris
   elif [[ "$(conf .environment)" != docker ]]; then
-    printf '%s
-' --sync-store "$SYNC_STORE" --truth files
+    printf '%s\n' --sync-store "$SYNC_STORE" --truth files
   fi
 }
 
@@ -121,38 +133,4 @@ jq_pin() {
     plat == p && /^        "name":/ { n = val($0) }
     plat == p && /^        "sha256":/ { s = val($0) }
     END { if (n != "" && s != "") { gsub(/\{version\}/, v, u); gsub(/\{asset\}/, n, u); print u " " s } }' "$KIT/versions.json"
-}
-
-# grammar_dir: where setup.sh unpacked the pinned tree-sitter-objectscript wheel
-grammar_dir() {
-  echo "${CLAUDE_PLUGIN_DATA:-/nonexistent}/grammars/tree-sitter-objectscript-$(jq -r '."tree-sitter-objectscript".version' "$KIT/versions.json")"
-}
-
-# sg_config: write the ast-grep project config for the kit's rules and grammars, print its path.
-# Written on every call because the plugin root moves when the plugin updates.
-sg_config() {
-  local g k cfg dir
-  g=$(npath "$(grammar_dir)"); k=$(npath "$KIT")
-  dir="${CLAUDE_PLUGIN_DATA:?}/ast-grep"
-  mkdir -p "$dir"
-  cfg="$dir/sgconfig.yml"
-  cat >"$cfg.$$" <<EOF
-ruleDirs:
-  - $k/lint/ast-grep/rules
-testConfigs:
-  - testDir: $k/lint/ast-grep/rule-tests
-customLanguages:
-  cosroutine:
-    libraryPath: $g/tree_sitter_objectscript_routine/$GRAMMAR_LIB
-    languageSymbol: tree_sitter_objectscript_routine
-    extensions: [mac, int, inc, rtn]
-    expandoChar: "%"
-  cosudl:
-    libraryPath: $g/tree_sitter_objectscript_udl/$GRAMMAR_LIB
-    languageSymbol: tree_sitter_objectscript_udl
-    extensions: [cls]
-    expandoChar: "%"
-EOF
-  mv "$cfg.$$" "$cfg"
-  echo "$cfg"
 }

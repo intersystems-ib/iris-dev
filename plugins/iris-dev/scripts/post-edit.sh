@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # Claude Code PostToolUse hook (Write|Edit|MultiEdit): put what was just edited live, and tell the
-# agent. Acts only in a kit project (one with .claude/iris-legacy.json).
+# agent. Acts only in an iris-dev project (one with .claude/iris-dev.json).
 #
-#   ObjectScript file in a source dir      upload and compile it in IRIS through
+#   ObjectScript file in a source dir,     upload and compile it in IRIS through
+#   with uploadOnSave (the legacy pack)
 #                                          `iris-interop-dev hook post-edit` (checked against the
 #                                          version the copy came from, except in Docker):
 #     compile errors, or no answer from IRIS   exit 2, message on stderr (the channel the model reads)
 #     IRIS holds a newer version               exit 2. Files as the truth (client): the edit stays
 #                                              in the file, IRIS's version goes to
-#                                              .claude/iris-legacy-conflicts/. IRIS as the truth:
+#                                              .claude/iris-dev-conflicts/. IRIS as the truth:
 #                                              the file gets IRIS's version, the edit goes to
-#                                              .claude/iris-legacy-conflicts/yours/
+#                                              .claude/iris-dev-conflicts/yours/
 #     a source-control hook refused the save   exit 2, with the hook's reason
 #     clean compile                            exit 0, one line of JSON additionalContext
 #   file in a publish dir                  run that dir's publish command
 #   ObjectScript file outside the source dirs  exit 0, a note that it was not uploaded
-#   anything else, or not a kit project    exit 0, silent
+#   without uploadOnSave (interop only)    exit 0, silent: the agent saves to IRIS with iris_doc
+#   anything else, or not an iris-dev project  exit 0, silent
 #
 # The connection and namespace come from the project's .iris-agentic-dev.toml, the file the MCP
 # server reads, so the hook and the agent's tools talk to the same instance and namespace.
@@ -48,6 +50,7 @@ case "$file" in
   *.cls|*.mac|*.int|*.inc) ;;
   *) exit 0 ;;
 esac
+upload_on_save || exit 0
 # Only the configured source dirs are loaded into IRIS: a scratch file or another checkout's file
 # must not reach the namespace (iris-interop-dev uploads whatever path it is given).
 if ! in_dirs "$dir" "$(source_dirs)"; then
@@ -57,7 +60,7 @@ fi
 
 IID="$BIN/iris-interop-dev$EXE"
 if [[ ! -x "$IID" ]]; then
-  echo "$file was NOT compile-checked: the kit's tools are not installed. Run /iris-legacy:setup." >&2
+  echo "$file was NOT compile-checked: iris-dev's tools are not installed. Run /iris-dev:setup." >&2
   exit 2
 fi
 if [[ ! -f "$ROOT/.iris-agentic-dev.toml" ]]; then

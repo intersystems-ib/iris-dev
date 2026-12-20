@@ -1,8 +1,5 @@
 # Each developer's IRIS credentials (env) and local overrides
 .claude/settings.local.json
-# Tool defects noted by the kit, and their repro files, before they are reported
-.claude/kit-findings.jsonl
-.claude/kit-findings/
 # The local copy's sync store and the IRIS versions it could not apply (per developer)
-.claude/iris-legacy-sync.json
-.claude/iris-legacy-conflicts/
+.claude/iris-dev-sync.json
+.claude/iris-dev-conflicts/

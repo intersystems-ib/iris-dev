@@ -12,11 +12,6 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/sync.sh --hook",
             "timeout": 300
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/report.sh --hook",
-            "timeout": 30
           }
         ]
       }
@@ -41,11 +36,6 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/post-edit.sh",
             "timeout": 180
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/lint.sh --hook",
-            "timeout": 60
           }
         ]
       }

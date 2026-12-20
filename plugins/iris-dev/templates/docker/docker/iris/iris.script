@@ -9,7 +9,7 @@ set p("ChangePassword")=0,p("PasswordNeverExpires")=1
 do ##class(Security.Users).Modify("_SYSTEM",.p)
 
 ; --- Licence units: a web session holds a connection on its user's licence unit until it ends or
-; --- times out, and IRIS keeps an /api/atelier session for 3600 s. The kit's scripts and
+; --- times out, and IRIS keeps an /api/atelier session for 3600 s. iris-dev's scripts and
 ; --- iris-interop-dev end their sessions (IRISLogout=end); 60 s is the safety net for a client that
 ; --- does not (an older tool, a script, a poller), so an hour of edits cannot use up a key that
 ; --- counts users. VS Code and the tools log in again when they need to.

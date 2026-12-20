@@ -1,15 +1,33 @@
 {
-  "name": "iris-legacy-kit",
-  "description": "Claude Code kit for legacy InterSystems IRIS projects",
+  "name": "intersystems-ib",
+  "description": "Claude Code plugins for InterSystems IRIS development: the iris-dev runtime and the skill packs that use it",
   "owner": {
     "name": "Pierre-Yves Duquesnoy",
     "url": "https://github.com/intersystems-ib"
   },
   "plugins": [
     {
+      "name": "iris-dev",
+      "source": "./plugins/iris-dev",
+      "description": "The IRIS runtime: pinned iris-interop-dev MCP server, /iris-dev:bootstrap, and the edit loop (client, server or none source control)"
+    },
+    {
       "name": "iris-legacy",
-      "source": "./plugins/iris-legacy",
-      "description": "Pinned tools, legacy-routine skills and the edit loop for routine-and-global IRIS code"
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/intersystems-ib/iris-legacy-kit.git",
+        "path": "plugins/iris-legacy",
+        "ref": "main"
+      },
+      "description": "Skills, lint and global map for legacy routine-and-global IRIS code; depends on iris-dev"
+    },
+    {
+      "name": "iris-interop-skills",
+      "source": {
+        "source": "github",
+        "repo": "intersystems-ib/iris-interop-skills"
+      },
+      "description": "Skills, gates and agents for IRIS For Health Interoperability productions; depends on iris-dev from 2.0"
     }
   ]
 }

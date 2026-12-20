@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Install the kit's pinned tools into the plugin's data directory, each one checked against the
-# sha256 in versions.json: the IRIS and lint tools, and the jq and uv that the hooks, the MCP
-# server and the global map run on (one already on the PATH comes first for the scripts). Nothing
-# else is installed anywhere, except the Python uv downloads into its own directory when the
-# machine has no Python 3.10. Idempotent, and safe when two sessions start at the same time.
+# Install iris-dev's pinned tools into the plugin's data directory, each one checked against the
+# sha256 in versions.json: iris-interop-dev (the MCP server, and the command the edit loop runs),
+# and the jq and uv that the hooks and the MCP launcher run on (one already on the PATH comes first
+# for the scripts). Nothing else is installed anywhere, except the Python uv downloads into its own
+# directory when the machine has none. Idempotent, and safe when two sessions start at the same
+# time.
 #
 #   setup.sh           install what is missing or at another version; one line per tool
 #   setup.sh --check   install nothing; one line per tool; exit 1 if a tool is missing
@@ -12,10 +13,7 @@
 # The data directory is $CLAUDE_PLUGIN_DATA. Claude Code sets it for plugin hooks; pass it
 # explicitly when running this by hand or from a skill.
 #
-# Layout: $CLAUDE_PLUGIN_DATA/bin/{iris-interop-dev,ascot,ast-grep,jq,uv} (.exe on Windows),
-#         $CLAUDE_PLUGIN_DATA/ascot/declarations.d.json.gz (the IRIS classes and routines ascot
-#         resolves against, from ascot's npm package of the pinned version),
-#         $CLAUDE_PLUGIN_DATA/grammars/tree-sitter-objectscript-<version>/, downloads in dl/.
+# Layout: $CLAUDE_PLUGIN_DATA/bin/{iris-interop-dev,jq,uv} (.exe on Windows), downloads in dl/.
 set -uo pipefail
 
 MODE="${1:-install}"
@@ -23,12 +21,12 @@ case "$MODE" in install|--check|--hook) ;; *) echo "usage: $0 [--check|--hook]" 
 source "$(dirname "$0")/common.sh"
 VERSIONS="$KIT/versions.json"
 # jq first: the rest of this script reads versions.json with it.
-TOOLS="jq uv iris-interop-dev ascot ast-grep tree-sitter-objectscript"
+TOOLS="jq uv iris-interop-dev"
 
 # In hook mode a failure must not block the session: say what is wrong in one line and exit 0.
 fail() {
   if [[ "$MODE" == --hook ]]; then
-    echo "iris-legacy kit: tools not ready ($1). Run /iris-legacy:setup for details."
+    echo "iris-dev: tools not ready ($1). Run /iris-dev:setup for details."
     exit 0
   fi
   echo "setup.sh: $1" >&2
@@ -42,7 +40,7 @@ WINTAR="$(upath "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe"
 command -v unzip >/dev/null || [[ -n "$WINDOWS" && -x "$WINTAR" ]] || fail "unzip is not installed"
 DATA="$CLAUDE_PLUGIN_DATA"
 DL="$DATA/dl"
-mkdir -p "$BIN" "$DL" "$DATA/grammars" "$DATA/ascot" || fail "cannot create $DATA"
+mkdir -p "$BIN" "$DL" || fail "cannot create $DATA"
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 [[ -n "$WINDOWS" ]] && os=windows
@@ -74,27 +72,18 @@ if ! type -P jq >/dev/null && [[ "$MODE" != --check ]]; then
 fi
 type -P jq >/dev/null || fail "jq is not installed"
 
-# pin TOOL FIELD: version | reports | url | sha256 for this platform ("" when there is none);
-# decl_url | decl_sha512 for the declarations a tool's pin carries (ascot)
+# pin TOOL FIELD: version | reports | url | sha256 for this platform ("" when there is none)
 pin() {
   jq -r --arg t "$1" --arg f "$2" --arg p "$PLATFORM" '
     .[$t] as $x | ($x.assets[$p] // {}) as $a |
     if $f == "version" then $x.version
     elif $f == "reports" then ($x.reports // ($x.version | ltrimstr("v")))
     elif $f == "url" then (if $a.name then ($x.url | gsub("\\{version\\}"; $x.version) | gsub("\\{asset\\}"; $a.name)) else "" end)
-    elif $f == "decl_url" then (($x.declarations.url // "") | gsub("\\{version\\}"; $x.version))
-    elif $f == "decl_sha512" then ($x.declarations.sha512 // "")
     else ($a[$f] // "") end' "$VERSIONS"
 }
 
 installed() {  # the version a tool reports, or "" when it is not installed
   case "$1" in
-    tree-sitter-objectscript)
-      local v; v=$(pin "$1" version)
-      [[ -f "$DATA/grammars/tree-sitter-objectscript-$v/tree_sitter_objectscript_routine/$GRAMMAR_LIB" ]] && echo "$v" ;;
-    ascot)  # the binary, and the declarations of its pin
-      [[ "$(cat "$DATA/ascot/declarations.sha512" 2>/dev/null)" == "$(pin ascot decl_sha512)" ]] || return 0
-      "$BIN/ascot$EXE" --version 2>/dev/null | tr -d '\r' | awk 'NR==1 {print $2}' ;;
     jq) "$BIN/jq$EXE" --version 2>/dev/null | tr -d '\r' | sed -n '1s/^jq-//p' ;;
     *) "$BIN/$1$EXE" --version 2>/dev/null | tr -d '\r' | awk 'NR==1 {print $2}' ;;
   esac
@@ -116,21 +105,6 @@ unpack() {  # unpack ARCHIVE DIR: a .tar.gz, or a .zip or .whl
   esac
 }
 
-# install_declarations TMPDIR: the pre-built IRIS declarations ascot reads with --iris FILE. They
-# come from ascot's npm package of the pinned version, which never changes once published; the
-# release asset ascot itself downloads into ~/.ascot is replaced in place when upstream rebuilds it.
-install_declarations() {
-  local url sha f d
-  url=$(pin ascot decl_url); sha=$(pin ascot decl_sha512)
-  [[ -n "$url" && -n "$sha" ]] || { echo "no ascot declarations pinned" >&2; return 1; }
-  f="$DL/$(basename "$url")"
-  fetch "$url" "$sha" "$f" || return 1
-  mkdir -p "$1/npm" && tar xzf "$f" -C "$1/npm" package/lib || return 1
-  d=$(find "$1/npm/package/lib" -maxdepth 1 -name '*.d.json.gz' | head -2)
-  [[ -f "$d" ]] || { echo "not one declarations file in $(basename "$url")" >&2; return 1; }
-  install -m 644 "$d" "$DATA/ascot/declarations.d.json.gz" && echo "$sha" >"$DATA/ascot/declarations.sha512"
-}
-
 install_tool() {
   local t=$1 url sha file tmp
   url=$(pin "$t" url); sha=$(pin "$t" sha256)
@@ -141,11 +115,6 @@ install_tool() {
   case "$t" in
     jq | iris-interop-dev) place "$file" "$BIN/$t$EXE" ;;
     uv) unpack "$file" "$tmp" && place "$(find "$tmp" -name "uv$EXE" -type f | head -1)" "$BIN/uv$EXE" ;;
-    ascot) unpack "$file" "$tmp" && place "$tmp/ascot$EXE" "$BIN/ascot$EXE" && install_declarations "$tmp" ;;
-    ast-grep) unpack "$file" "$tmp" && place "$tmp/ast-grep$EXE" "$BIN/ast-grep$EXE" ;;
-    tree-sitter-objectscript)
-      local dest="$DATA/grammars/tree-sitter-objectscript-$(pin "$t" version)"
-      rm -rf "$dest" && mkdir -p "$dest" && unpack "$file" "$dest" ;;
   esac
   local rc=$?
   rm -rf "$tmp"
@@ -186,8 +155,8 @@ for t in $TOOLS; do
   [[ "$MODE" == --hook ]] || printf '%-10s %s %s\n' "$state" "$t" "$want"
 done
 
-# A Python for the MCP server's launcher (mcp.py) and the global map ($PY_REQ): uv takes one from
-# the machine, or downloads its own once, here rather than when the MCP server first starts.
+# A Python for the MCP server's launcher (mcp.py, $PY_REQ): uv takes one from the machine, or
+# downloads its own once, here rather than when the MCP server first starts.
 UV="$BIN/uv$EXE"
 if [[ -x "$UV" ]]; then
   if py=$("$UV" python find "$PY_REQ" 2>/dev/null) && [[ -n "$py" ]]; then
@@ -208,10 +177,10 @@ if [[ -n "$missing" ]]; then
   fail "missing or failed:$missing"
 fi
 if [[ "$MODE" == --hook ]]; then
-  echo "iris-legacy kit: tools ready in $BIN (${summary#, })."
+  echo "iris-dev: tools ready in $BIN (${summary#, })."
   # The MCP server starts with the session, so on the first one it found none of this yet.
   case " $fresh " in *" uv "* | *" iris-interop-dev "* | *" python "*)
-    echo "Installed in this session:$fresh. The kit's IRIS MCP server started before them: in /mcp, reconnect plugin:iris-legacy:iris (or start a new session)." ;;
+    echo "Installed in this session:$fresh. iris-dev's IRIS MCP server started before them: in /mcp, reconnect plugin:iris-dev:iris (or start a new session)." ;;
   esac
 fi
 exit 0

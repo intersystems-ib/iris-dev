@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the development stack (IRIS + Web Gateway), load the source directories into namespace
-# __NS__, and check that everything answers. Written by /iris-legacy:bootstrap.
+# __NS__, and check that everything answers. Written by /iris-dev:bootstrap.
 #
 #   scripts/up.sh             edition from .env (Community by default)
 #   scripts/up.sh community   IRIS Community for this start, no license key needed

@@ -1,4 +1,4 @@
-# __NAME__: a development IRIS and its Web Gateway, written by /iris-legacy:bootstrap.
+# __NAME__: a development IRIS and its Web Gateway, written by /iris-dev:bootstrap.
 #
 # Start with scripts/up.sh, not plain `docker compose up`: the script also loads the source
 # directories into namespace __NS__ and checks that Atelier REST answers through the gateway.
