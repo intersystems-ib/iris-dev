@@ -423,7 +423,19 @@ write() {
   fi
 
   # The runtime config.
-  if [[ -e "$CONF" ]]; then kept+=(.claude/iris-dev.json); else
+  if [[ -e "$CONF" ]]; then
+    # Kept, except the packs this call names: they also choose CLAUDE.md's sections and the
+    # plugins in settings.json, both written again below, and the server's tool profile.
+    if jq -e --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" \
+        '(.packs // [] | unique) == $packs' "$CONF" >/dev/null 2>&1; then
+      kept+=(.claude/iris-dev.json)
+    else
+      jq --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" --argjson upload "$upload" \
+        '.packs = $packs | .uploadOnSave = $upload' "$CONF" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF" ||
+        die "$CONF could not be updated (not JSON?)"
+      wrote+=(".claude/iris-dev.json (packs: $(jq -r '.packs | join(", ")' "$CONF"); the rest kept)")
+    fi
+  else
     mkdir -p "$ROOT/.claude"
     local pubjson syncjson
     pubjson=$(printf '%s\n' ${pubs[@]+"${pubs[@]}"} | jq -Rn '[inputs | select(length > 0) | capture("^(?<dir>[^=]+)=(?<command>.+)$")]')
@@ -614,6 +626,8 @@ add_instance() {
       --first-name) first=$2 ;;
       --sync-match) smatch+=("$2") ;;
       --sync-exclude) sexclude+=("$2") ;;
+      --pack) grep -qx -- "$2" < <(conf '.packs[]?') ||
+        die "--pack $2: the packs are the project's, not an instance's. Run write again with every pack the project uses (--pack legacy --pack interop) and its other answers unchanged, then add-instance without --pack" ;;
       *) die "unknown option $1" ;;
     esac
     shift 2 || die "$1 needs a value"

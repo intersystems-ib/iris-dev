@@ -167,6 +167,17 @@ fresh both
 "$B" write "${EX[@]}" --pack legacy --pack interop --source-control client >/dev/null 2>&1
 check "both packs, upload-on-save on, all three plugins" 'C ".packs == [\"interop\", \"legacy\"] and .uploadOnSave == true" && S "[.enabledPlugins[\"iris-dev@intersystems-ib\", \"iris-legacy@intersystems-ib\", \"iris-interop-skills@intersystems-ib\"]] == [true, true, true]"'
 
+echo "== write again with another pack: the packs follow, the rest is kept"
+fresh repack
+"$B" write "${EX[@]}" --pack legacy --source-control client --publish ui=scripts/ui.sh >/dev/null 2>&1
+"$B" add-instance --name int --host localhost --web-port 80 --namespace INTEROP --source-control client --source-dir src2 --first-name oms --pack interop >"$WORK/rp0" 2>&1; rc=$?
+check "add-instance --pack with a pack the project lacks: refused, naming write" '[[ $rc != 0 ]] && grep -q "Run write again with every pack" "$WORK/rp0" && ! grep -q "instance" "$P/.iris-agentic-dev.toml"'
+"$B" write "${EX[@]}" --pack legacy --pack interop --source-control client >"$WORK/rp1" 2>&1; rc=$?
+check "packs updated, upload-on-save kept on, the other settings kept" '[[ $rc == 0 ]] && C ".packs == [\"interop\", \"legacy\"] and .uploadOnSave == true and .publish[0].dir == \"ui\" and .sourceDirs == [\"src\"]" && grep -q "packs: interop, legacy" "$WORK/rp1"'
+check "and the interop plugin enabled" 'S ".enabledPlugins[\"iris-interop-skills@intersystems-ib\"] == true"'
+"$B" write "${EX[@]}" --pack interop --source-control client >/dev/null 2>&1
+check "interop alone: upload-on-save off" 'C ".packs == [\"interop\"] and .uploadOnSave == false"'
+
 echo "== write: other IRIS servers"
 fresh servers
 cat >"$P/.mcp.json" <<'EOF'
