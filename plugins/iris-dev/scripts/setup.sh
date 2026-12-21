@@ -179,12 +179,12 @@ fi
 if [[ "$MODE" == --hook ]]; then
   echo "iris-dev: tools ready in $BIN (${summary#, })."
   # The MCP server starts with the session, so on the first one it found none of this yet. Without
-  # uv (or the Python it runs mcp.py on) it could not start at all, and Claude Code skips a server
-  # that failed to start for 15 minutes, in new sessions too: only a reconnect brings it back.
-  # Without only iris-interop-dev, mcp.py is running and waiting, and takes it up by itself.
+  # uv (or the Python it runs mcp.py on) it could not start in this session; measured on Windows,
+  # a missing command is not one of the failures Claude Code remembers, so a new session starts
+  # it. Without only iris-interop-dev, mcp.py is running and waiting, and takes it up by itself.
   case " $fresh " in
     *" uv "* | *" python "*)
-      echo "Installed in this session:$fresh. iris-dev's IRIS MCP server could not start before them, and Claude Code skips a server that failed to start for 15 minutes, also in a new session: in /mcp, reconnect plugin:iris-dev:iris." ;;
+      echo "Installed in this session:$fresh. iris-dev's IRIS MCP server could not start before them: in /mcp, reconnect plugin:iris-dev:iris, or start a new session." ;;
     *" iris-interop-dev "*)
       echo "Installed in this session:$fresh. iris-dev's IRIS MCP server was waiting for it and starts it in this session: nothing to do." ;;
   esac

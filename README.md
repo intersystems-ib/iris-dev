@@ -50,8 +50,8 @@ installs the runtime alone. Then ask Claude for `/iris-dev:bootstrap`.
 session start, a hook installs the pinned tools into the plugin's data directory
 (`~/.claude/plugins/data/iris-dev-intersystems-ib/`); `/iris-dev:setup` checks or repeats that,
 keeping each download whose checksum matches. In that first session the MCP server started
-before uv was there and could not run; Claude Code then skips it for 15 minutes, in new sessions
-too, so the session-start line asks you to reconnect `plugin:iris-dev:iris` in `/mcp`. Later, a
+before uv was there and could not run, so the session-start line asks you to reconnect
+`plugin:iris-dev:iris` in `/mcp`, or to start a new session, which starts it. Later, a
 project that is not ready yet (no `.iris-agentic-dev.toml` before the bootstrap, or the binary
 still being installed) gets a waiting server with one tool, `iris_dev_status`, and the IRIS tools
 take its place in the same session as soon as the bootstrap has written the connection file.

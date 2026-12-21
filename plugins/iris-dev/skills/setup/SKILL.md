@@ -25,9 +25,8 @@ A session-start hook does this automatically; use this skill when it reported a 
    show the message and stop: a checksum mismatch means the download is not the pinned release,
    so never work around it by downloading another version or skipping the check.
 
-4. If it installed `uv` or `python`, iris-dev's MCP server could not start in this session, and
-   Claude Code skips a server that failed to start for 15 minutes, also in a new session: tell the
-   user to reconnect `plugin:iris-dev:iris` in `/mcp`. If it installed only `iris-interop-dev`,
+4. If it installed `uv` or `python`, iris-dev's MCP server could not start in this session: tell
+   the user to reconnect `plugin:iris-dev:iris` in `/mcp`, or to start a new session. If it installed only `iris-interop-dev`,
    nothing is needed: the server was waiting for it, and its tools appear in this session.
 
 Requirements: `curl` and `unzip` on the machine; iris-dev brings its own `jq` and `uv`, and uv
