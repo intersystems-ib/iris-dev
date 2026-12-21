@@ -84,10 +84,67 @@ source_dirs() { conf '.sourceDirs[]?'; }
 SYNC_STORE=.claude/iris-dev-sync.json
 CONFLICTS=.claude/iris-dev-conflicts
 
-# scm_mode: client, server or none. An old value keeps its meaning (ccr: server, files: client);
-# anything else is client, the mode in which the hooks never take a version from IRIS over a file.
+# Several IRIS instances (S5). .iris-agentic-dev.toml names them ([instance.<name>] blocks, with
+# mode = "operate"), and "instances" in the runtime config gives each its source dirs and its
+# source-control mode: {"lab": {"sourceDirs": ["src/lab"], "sourceControl": "server", ...}}. The
+# top-level sourceDirs lists every instance's dirs. A file belongs to the instance whose dirs hold
+# it, and the hooks send it there (IRIS_SERVER for iris-interop-dev), with that instance's sync
+# store. INST is that instance; empty in a project with one connection. A stray IRIS_SERVER from
+# the environment never chooses: iris-interop-dev refuses one with a single connection.
+unset IRIS_SERVER
+INST=""
+instances() { conf '.instances // {} | keys[]'; }
+has_instances() { [[ -n "$(instances)" ]]; }
+
+# instance_dirs NAME: an instance's source dirs, one per line
+instance_dirs() { [[ -f "$CONF" ]] && jq -r --arg i "$1" '.instances[$i].sourceDirs[]? // empty' "$CONF" 2>/dev/null; }
+
+# instance_of DIR: the instance whose source dirs hold DIR (absolute, resolved); 1 when none does
+instance_of() {
+  local i
+  while IFS= read -r i; do
+    [[ -n "$i" ]] && in_dirs "$1" "$(instance_dirs "$i")" && { echo "$i"; return 0; }
+  done < <(instances)
+  return 1
+}
+
+# use_instance NAME: work on that instance from here on
+use_instance() {
+  INST=$1
+  SYNC_STORE=".claude/iris-dev-sync.$1.json"
+  export IRIS_SERVER=$1
+}
+
+# pick_instance DIR: in a project with several instances, use the one DIR belongs to; 1 when it
+# belongs to none. A project with one connection: nothing to choose, 0.
+pick_instance() {
+  has_instances || return 0
+  local i; i=$(instance_of "$1") || return 1
+  use_instance "$i"
+}
+
+# iconf JQ_PATH: a setting of the current instance (INST), else the project's
+iconf() {
+  [[ -f "$CONF" ]] || return 0
+  if [[ -n "$INST" ]]; then jq -r --arg i "$INST" "(.instances[\$i]$1) // ($1) // empty" "$CONF" 2>/dev/null
+  else jq -r "$1 // empty" "$CONF" 2>/dev/null; fi
+}
+
+# iid_serves_instances EXE: 0 when that iris-interop-dev serves [instance.<name>] blocks. An older
+# one reads such a file as one connection without a host and falls back to the environment
+# (IRIS_HOST, then a localhost scan), which is another instance: refuse rather than use it.
+IID_INSTANCES_MIN=0.34.0
+iid_serves_instances() {
+  local v; v=$("$1" --version 2>/dev/null | awk '{ print $2; exit }'); v=${v%%-*}
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [[ "$(printf '%s\n%s\n' "$IID_INSTANCES_MIN" "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" == "$IID_INSTANCES_MIN" ]]
+}
+
+# scm_mode: client, server or none, of the current instance when there are several. An old value
+# keeps its meaning (ccr: server, files: client); anything else is client, the mode in which the
+# hooks never take a version from IRIS over a file.
 scm_mode() {
-  case "$(conf .sourceControl)" in
+  case "$(iconf .sourceControl)" in
     server | ccr) echo server ;;
     none) echo none ;;
     *) echo client ;;
@@ -96,8 +153,8 @@ scm_mode() {
 
 # scm_provider: the namespace's source-control provider in server mode ("CCR" for the old ccr)
 scm_provider() {
-  local p; p=$(conf .provider)
-  [[ -z "$p" && "$(conf .sourceControl)" == ccr ]] && p=CCR
+  local p; p=$(iconf .provider)
+  [[ -z "$p" && "$(iconf .sourceControl)" == ccr ]] && p=CCR
   echo "$p"
 }
 

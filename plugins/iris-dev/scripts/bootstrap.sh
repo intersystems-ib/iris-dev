@@ -220,6 +220,40 @@ settings_merge() {
   jq "$@" "$s" >"$s.tmp" && mv "$s.tmp" "$s"
 }
 
+# gitignore_add: append the lines on stdin that .gitignore lacks, under one "# iris-dev" heading;
+# 0 when it added one
+gitignore_add() {
+  local g="$ROOT/.gitignore" line added=1
+  touch "$g"
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    grep -qxF "$line" "$g" && continue
+    # The heading only once: a line that a later version adds goes at the end, without a second heading.
+    [[ $added == 1 ]] && ! grep -qxF '# iris-dev' "$g" && printf '\n# iris-dev\n' >>"$g"
+    echo "$line" >>"$g"; added=0
+  done
+  return $added
+}
+
+# set_iis_scm VALUE LABEL: write the source-control mode the interop skills' hooks read
+# (IRIS_INTEROP_SCM in .claude/settings.json, and .claude/iis-scm), as iis_scm_value gives it
+set_iis_scm() {
+  local v=$1 label=$2 s="$ROOT/.claude/settings.json"
+  if [[ $v == files ]]; then
+    settings_merge "$s" 'del(.env.IRIS_INTEROP_SCM) | if .env == {} then del(.env) else . end'
+    # files is the default: a file left from an earlier mode (ccr) would contradict it.
+    [[ -e "$ROOT/.claude/iis-scm" ]] && rm -f "$ROOT/.claude/iis-scm" && wrote+=(".claude/iis-scm (removed: files is the default)")
+  else
+    settings_merge "$s" --arg v "$v" '.env.IRIS_INTEROP_SCM = $v'
+    if [[ -e "$ROOT/.claude/iis-scm" ]] && [[ "$(grep -v '^#' "$ROOT/.claude/iis-scm" | tr -d '[:space:]')" == "$v" ]]; then
+      kept+=(.claude/iis-scm)
+    else
+      printf '%s\n' "# Source control: $label (written by /iris-dev:bootstrap; read by iris-interop-dev and iris-interop-skills)" "$v" >"$ROOT/.claude/iis-scm"
+      wrote+=(.claude/iis-scm)
+    fi
+  fi
+}
+
 # The permission rules that hide another IRIS server's tools: a deny rule without a tool name
 # hides all of that server's tools, and it reaches teammates through git.
 DENIED_SERVERS='["iris-interop-dev", "iris-agentic-dev"]'
@@ -448,40 +482,18 @@ write() {
   # The source-control mode for the interop skills' hooks (they read the environment, or this file
   # in a folder not yet trusted) and for any IRIS MCP server started outside iris-dev. iris-dev's
   # own server takes it from .claude/iris-dev.json.
-  local v; v=$(iis_scm_value "$SCM" "$PROVIDER")
-  if [[ $v == files ]]; then
-    settings_merge "$s" 'del(.env.IRIS_INTEROP_SCM) | if .env == {} then del(.env) else . end'
-    # files is the default: a file left from an earlier mode (ccr) would contradict it.
-    [[ -e "$ROOT/.claude/iis-scm" ]] && rm -f "$ROOT/.claude/iis-scm" && wrote+=(".claude/iis-scm (removed: files is the default)")
-  else
-    settings_merge "$s" --arg v "$v" '.env.IRIS_INTEROP_SCM = $v'
-    if [[ -e "$ROOT/.claude/iis-scm" ]] && [[ "$(grep -v '^#' "$ROOT/.claude/iis-scm" | tr -d '[:space:]')" == "$v" ]]; then
-      kept+=(.claude/iis-scm)
-    else
-      printf '%s\n' "# Source control: $SCM${PROVIDER:+ ($PROVIDER)} (written by /iris-dev:bootstrap; read by iris-interop-dev and iris-interop-skills)" "$v" >"$ROOT/.claude/iis-scm"
-      wrote+=(.claude/iis-scm)
-    fi
-  fi
+  set_iis_scm "$(iis_scm_value "$SCM" "$PROVIDER")" "$SCM${PROVIDER:+ ($PROVIDER)}"
   wrote+=(".claude/settings.json (merged)")
 
   # .gitignore lines. Under source control in IRIS (server) the local copy is IRIS's code, kept
   # out of git.
-  local g="$ROOT/.gitignore" line added=0
   gitignore_lines() {
     cat "$TPL/gitignore"
     [[ $MODE == docker ]] && cat "$TPL/gitignore-docker"
     if [[ $SCM == server ]] && ((${#dirs[@]})); then printf '/%s/\n' "${dirs[@]}"; fi
     return 0
   }
-  touch "$g"
-  while IFS= read -r line; do
-    [[ -n "$line" && "$line" != \#* ]] || continue
-    grep -qxF "$line" "$g" && continue
-    # The heading only once: a line that a later version adds goes at the end, without a second heading.
-    [[ $added == 0 ]] && ! grep -qxF '# iris-dev' "$g" && printf '\n# iris-dev\n' >>"$g"
-    echo "$line" >>"$g"; added=1
-  done < <(gitignore_lines)
-  [[ $added == 1 ]] && wrote+=(".gitignore (lines added)")
+  gitignore_lines | gitignore_add && wrote+=(".gitignore (lines added)")
   local tracked=""
   if [[ $SCM == server ]] && ((${#dirs[@]})); then
     tracked=$(cd "$ROOT" && git ls-files -- "${dirs[@]}" 2>/dev/null | head -1)
@@ -521,6 +533,220 @@ write() {
   else
     echo "Next: scripts/up.sh (Docker must be running), then bootstrap.sh prove."
   fi
+  echo "Nothing is committed: review with git status and git diff."
+}
+
+# ---------------------------------------------------------------------------------------------
+# add-instance: one more IRIS instance for a project that has one (S5). The connection file gets
+# mode = "operate" and an [instance.<name>] block per instance; the runtime config gets the
+# instances, each with its source dirs and source-control mode.
+toml_has_instances() { grep -qE '^[[:space:]]*\[instance\.' "$ROOT/.iris-agentic-dev.toml" 2>/dev/null; }
+
+# instance_block NAME HOST PORT PREFIX SCHEME NS SCM [EXTRA_LINES]
+instance_block() {
+  echo
+  echo "[instance.$1]"
+  echo "host = \"$2\""
+  echo "web_port = $3"
+  [[ -n "$4" ]] && echo "web_prefix = \"$4\""
+  [[ -n "$5" && "$5" != http ]] && echo "scheme = \"$5\""
+  echo "namespace = \"$6\""
+  echo "source_control = \"$7\""
+  [[ -n "${8:-}" ]] && printf '%s\n' "$8"
+  return 0
+}
+
+# instances_claude_block: the CLAUDE.md section that names the instances and which folder is whose
+instances_claude_block() {
+  local i
+  echo "<!-- iris-dev:instances:begin. Written by bootstrap.sh add-instance; put project notes outside it. -->"
+  echo "## Several IRIS instances"
+  echo
+  echo "This project reaches several IRIS instances through the same \`iris\` MCP server. The"
+  echo "section above describes the first one; this one lists them all."
+  echo
+  echo "| Instance | Where | Namespace | Source dirs | Source control |"
+  echo "|---|---|---|---|---|"
+  while IFS= read -r i; do
+    [[ -n "$i" ]] || continue
+    printf '| `%s` | %s | `%s` | %s | %s |\n' "$i" "$(toml_in "$i" host):$(toml_in "$i" web_port)" "$(toml_in "$i" namespace)" \
+      "$(instance_dirs "$i" | sed 's#.*#`&/`#' | paste -sd, - | sed 's/,/, /g')" "$(jq -r --arg i "$i" '.instances[$i].sourceControl' "$CONF")"
+  done < <(instances)
+  echo
+  echo "- Pass \`server: \"<instance>\"\` on every IRIS tool call, with that instance's namespace. A call"
+  echo "  without \`server\` is refused, never sent to a default instance."
+  echo "- The folder decides the instance: a file under an instance's source dirs belongs to it, and the"
+  echo "  edit hooks send it there. Never save one instance's code into another."
+  echo "- Each instance follows its own source-control mode: \`client\`, the files are the truth;"
+  echo "  \`server\` or \`none\`, its namespace is, and its local copy is kept in step as described above."
+  echo "- A LIVE instance refuses writes on its own, whatever the other instances allow."
+  echo "<!-- iris-dev:instances:end -->"
+}
+
+# toml_in INSTANCE KEY: a key of an [instance.<name>] block of the connection file
+toml_in() {
+  awk -v s="[instance.$1]" -v k="$2" '
+    /^[[:space:]]*\[/ { cur = $0; gsub(/[[:space:]]/, "", cur); next }
+    cur == s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/"/, "", v); print v; exit }' "$ROOT/.iris-agentic-dev.toml"
+}
+
+add_instance() {
+  local name="" host="" port="" prefix="" scheme=http ns="" scm="" provider="" first="" notprod=false
+  local dirs=() smatch=() sexclude=() x
+  while (($#)); do
+    case "$1" in
+      --not-production) notprod=true; shift; continue ;;
+      --name) name=$2 ;;
+      --host) host=$2 ;;
+      --web-port) port=$2 ;;
+      --web-prefix) prefix=$2 ;;
+      --scheme) scheme=$2 ;;
+      --namespace) ns=$2 ;;
+      --source-control) scm=$2 ;;
+      --provider) provider=$2 ;;
+      --source-dir) dirs+=("${2%/}") ;;
+      --first-name) first=$2 ;;
+      --sync-match) smatch+=("$2") ;;
+      --sync-exclude) sexclude+=("$2") ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift 2 || die "$1 needs a value"
+  done
+  local T="$ROOT/.iris-agentic-dev.toml"
+  [[ -f "$CONF" && -f "$T" ]] || die "run 'bootstrap.sh write' first: add-instance adds an instance to a project that has one"
+  [[ "$(conf .environment)" == docker ]] && die "this project's IRIS is its Docker stack, reached through the container; several instances are reached over HTTP only. Bootstrap the project against existing instances (--mode existing) to use several"
+  [[ "$(conf .layout)" == inside ]] && die "the inside layout keeps no local copy, so there is no folder to give the new instance"
+  local valid_name='^[A-Za-z0-9_-]{1,32}$'
+  [[ "$name" =~ $valid_name ]] || die "--name '$name': letters, digits, - and _ (it becomes server=<name> and IRIS_PASSWORD_<NAME>)"
+  [[ -n "$ns" && -n "$host" && -n "$port" ]] || die "add-instance needs --name, --host, --web-port, --namespace, --source-control and --source-dir"
+  [[ "$ns" =~ ^[A-Za-z%][A-Za-z0-9_-]{0,63}$ ]] || die "namespace '$ns': letters, digits, - and _ only"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || die "ports must be numbers"
+  [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || die "host '$host': a host name or address"
+  [[ "$prefix" =~ ^[A-Za-z0-9_/-]*$ && "$scheme" =~ ^https?$ ]] || die "bad --web-prefix or --scheme"
+  [[ $scm == ccr ]] && { scm=server; provider=${provider:-CCR}; }
+  [[ $scm == files ]] && scm=client
+  [[ $provider == %Studio.SourceControl.ISC ]] && provider=CCR
+  case "$scm" in
+    client | server | none) ;;
+    "") die "--source-control client|server|none: ask the user where source control lives for this instance" ;;
+    *) die "--source-control $scm: client, server or none" ;;
+  esac
+  [[ -z "$provider" || $scm == server ]] || die "--provider is for server mode"
+  [[ "$provider" =~ ^[%A-Za-z0-9.]*$ ]] || die "provider '$provider': a class name"
+  ((${#smatch[@]} + ${#sexclude[@]} == 0)) || [[ $scm != client ]] || die "--sync-match and --sync-exclude are for an instance whose code IRIS holds (server, none)"
+  for x in ${smatch[@]+"${smatch[@]}"} ${sexclude[@]+"${sexclude[@]}"}; do
+    [[ "$x" =~ ^[%A-Za-z0-9.*?_-]+$ ]] || die "sync pattern '$x': document names, * and ? only"
+  done
+  if ! $notprod && { looks_like_production "$ns" || looks_like_production "$host"; }; then
+    die "'$ns' on '$host' looks like production. iris-dev writes into the namespace it is given: point it at a development namespace (or, if the user confirms it is not production, pass --not-production)."
+  fi
+  ((${#dirs[@]})) || die "--source-dir DIR (repeatable): the folder this instance's code lives in, apart from the other instances' folders"
+  for x in "${dirs[@]}"; do
+    [[ "$x" != . && "$x" != /* && "$x" != *..* && "$x" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--source-dir $x: not a folder inside the project"
+  done
+
+  # The project's own connection becomes the first instance.
+  local converted=false i d
+  if ! has_instances; then
+    toml_has_instances && die ".iris-agentic-dev.toml already has [instance.*] blocks but .claude/iris-dev.json lists no instances: add \"instances\" to it by hand, or restore the file bootstrap wrote"
+    [[ "$first" =~ $valid_name ]] || die "--first-name NAME: a name for the instance this project already uses ($(toml host):$(toml web_port), namespace $(toml namespace)); letters, digits, - and _"
+    [[ "$first" != "$name" ]] || die "--first-name and --name must differ"
+    grep -qE '^[[:space:]]*(container|docker_only)[[:space:]]*=' "$T" && die ".iris-agentic-dev.toml names a container: instances are reached over HTTP only"
+    [[ -n "$(toml host)" && -n "$(toml web_port)" && -n "$(toml namespace)" ]] || die ".iris-agentic-dev.toml has no host, web_port or namespace to make the first instance of"
+    converted=true
+  else
+    [[ -z "$first" ]] || die "--first-name is only for the first add-instance: this project already has instances ($(instances | paste -sd, - | sed 's/,/, /g'))"
+    [[ -z "$(jq -r --arg n "$name" '.instances[$n] // empty' "$CONF")" ]] || die "an instance named $name exists already"
+    toml_has_instances || die ".claude/iris-dev.json lists instances but .iris-agentic-dev.toml has no [instance.*] blocks"
+  fi
+  # Each folder belongs to one instance: none inside another instance's folder, nor around it.
+  local taken
+  if $converted; then taken=$(source_dirs); else taken=$(instances | while IFS= read -r i; do instance_dirs "$i"; done); fi
+  for x in "${dirs[@]}"; do
+    while IFS= read -r d; do
+      [[ -n "$d" ]] || continue
+      case "$x/" in "${d%/}/"*) die "--source-dir $x is inside $d/, which another instance's code is in" ;; esac
+      case "$d/" in "${x%/}/"*) die "--source-dir $x holds $d/, which another instance's code is in" ;; esac
+    done <<<"$taken"
+    if [[ ! -d "$ROOT/$x" ]]; then
+      [[ $scm != client ]] || die "--source-dir $x: not a folder inside the project"
+      mkdir -p "$ROOT/$x"
+    fi
+  done
+
+  if $converted; then
+    local fscm extra="" l
+    fscm=$(scm_mode)
+    for l in username password; do
+      x=$(grep -E "^[[:space:]]*$l[[:space:]]*=" "$T" | head -1)
+      [[ -n "$x" ]] && extra+="${extra:+$'\n'}${x#"${x%%[![:space:]]*}"}"
+    done
+    {
+      echo "# Where iris-dev's MCP server and edit hooks connect. Written by /iris-dev:bootstrap."
+      echo "# Several IRIS instances: every IRIS tool call names one (server=<name>), and each edit"
+      echo "# hook sends a file to the instance whose source dirs hold it (.claude/iris-dev.json)."
+      echo "# Credentials: IRIS_USERNAME_<NAME> and IRIS_PASSWORD_<NAME>, else IRIS_USERNAME and"
+      echo "# IRIS_PASSWORD, in each developer's .claude/settings.local.json."
+      echo 'mode = "operate"'
+      instance_block "$first" "$(toml host)" "$(toml web_port)" "$(toml web_prefix)" "$(toml scheme)" "$(toml namespace)" "$fscm" "$extra"
+    } >"$T.new"
+    jq '.instances[$f] = ({sourceDirs: .sourceDirs, sourceControl: (.sourceControl // "client")}
+          + (if .provider then {provider: .provider} else {} end) + (if .sync then {sync: .sync} else {} end))
+        | del(.sync, .provider)' --arg f "$first" "$CONF" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    if [[ -f "$ROOT/.claude/iris-dev-sync.json" ]]; then
+      mv "$ROOT/.claude/iris-dev-sync.json" "$ROOT/.claude/iris-dev-sync.$first.json"
+      wrote+=(".claude/iris-dev-sync.$first.json (the sync store, moved)")
+    fi
+  else
+    cp "$T" "$T.new"
+  fi
+  instance_block "$name" "$host" "$port" "$prefix" "$scheme" "$ns" "$scm" >>"$T.new"
+  mv "$T.new" "$T"
+  wrote+=(".iris-agentic-dev.toml ($($converted && echo "mode = \"operate\", instances $first and $name" || echo "instance $name added"))")
+
+  local syncjson
+  syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
+    '{match: ., exclude: $x} | with_entries(select(.value != []))')
+  jq --arg n "$name" --arg scm "$scm" --arg p "$provider" --argjson sync "$syncjson" \
+    --argjson d "$(jq -nc --args '$ARGS.positional' -- "${dirs[@]}")" '
+      .instances[$n] = ({sourceDirs: $d, sourceControl: $scm}
+        + (if $p == "" then {} else {provider: $p} end) + (if $sync == {} then {} else {sync: $sync} end))
+      | .sourceDirs = ((.sourceDirs // []) + ($d - (.sourceDirs // [])))' "$CONF" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+  wrote+=(".claude/iris-dev.json (instances)")
+
+  # CLAUDE.md: the instances section, replaced or appended after the iris-dev block.
+  local block; block=$(mktemp); instances_claude_block >"$block"
+  if [[ -f "$ROOT/CLAUDE.md" ]] && grep -q '^<!-- iris-dev:instances:begin' "$ROOT/CLAUDE.md"; then
+    awk -v b="$block" '/^<!-- iris-dev:instances:begin/ { while ((getline l < b) > 0) print l; skip = 1; next }
+                       /^<!-- iris-dev:instances:end -->/ { skip = 0; next } !skip' "$ROOT/CLAUDE.md" >"$ROOT/CLAUDE.md.tmp" &&
+      mv "$ROOT/CLAUDE.md.tmp" "$ROOT/CLAUDE.md"
+  else
+    { echo; cat "$block"; } >>"$ROOT/CLAUDE.md"
+  fi
+  rm -f "$block"
+  wrote+=("CLAUDE.md (instances section)")
+
+  # The interop skills' hooks (1.x) know one mode for the whole project: ccr only when every
+  # instance is under CCR, files otherwise, which keeps their write gates on.
+  local v=ccr
+  while IFS= read -r i; do
+    [[ -n "$i" ]] || continue
+    [[ "$(iis_scm_value "$(jq -r --arg i "$i" '.instances[$i].sourceControl' "$CONF")" "$(jq -r --arg i "$i" '.instances[$i].provider // ""' "$CONF")")" == ccr ]] || v=files
+  done < <(instances)
+  set_iis_scm "$v" "several instances ($(instances | paste -sd, - | sed 's/,/, /g'))"
+
+  { cat "$TPL/gitignore"; [[ $scm == server ]] && printf '/%s/\n' "${dirs[@]}"; } | gitignore_add && wrote+=(".gitignore (lines added)")
+
+  echo "Written:"; printf '  %s\n' "${wrote[@]}"
+  ((${#kept[@]})) && { echo "Kept (already there, not changed):"; printf '  %s\n' "${kept[@]}"; }
+  local up; up=$(tr 'a-z' 'A-Z' <<<"$name" | tr -c 'A-Z0-9\n' '_')
+  echo "Next: each developer gives $name its credentials in .claude/settings.local.json, unless the shared"
+  echo "IRIS_USERNAME and IRIS_PASSWORD are right for it:"
+  echo "  { \"env\": { \"IRIS_USERNAME_$up\": \"...\", \"IRIS_PASSWORD_$up\": \"...\" } }"
+  echo "Then /iris-dev:setup if iris-interop-dev is older than $IID_INSTANCES_MIN, restart Claude Code (the server reads the"
+  echo "instances at startup), and run bootstrap.sh prove."
+  [[ $scm != client ]] && echo "With IRIS as the truth ($scm) for $name: once connected, run bootstrap.sh sync to take its local copy from IRIS."
   echo "Nothing is committed: review with git status and git diff."
 }
 
@@ -600,12 +826,40 @@ prove() {
   CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-}" "$KIT/scripts/setup.sh" --check >/dev/null 2>&1 &&
     ok "tools installed" || { no "tools installed (run /iris-dev:setup)"; echo "TESTS: $fails failed"; return 1; }
 
-  local host port ns user pass prefix scheme base
-  host=$(toml host); port=$(toml web_port); ns=$(toml namespace); prefix=$(toml web_prefix); scheme=$(toml scheme)
-  user=$(toml username); user=${user:-${IRIS_USERNAME:-}}
-  pass=$(toml password); pass=${pass:-${IRIS_PASSWORD:-}}
+  if ! has_instances; then prove_one; return; fi
+  iid_serves_instances "$BIN/iris-interop-dev$EXE" && ok "iris-interop-dev serves several instances" ||
+    { no "iris-interop-dev $("$BIN/iris-interop-dev$EXE" --version 2>&1 | awk '{print $2}') cannot tell instances apart: run /iris-dev:setup (needs $IID_INSTANCES_MIN or later)"; echo "TESTS: $fails failed"; return 1; }
+  local i rc=0
+  while IFS= read -r i; do
+    [[ -n "$i" ]] || continue
+    echo "== instance $i"
+    ( use_instance "$i"; prove_one ) || rc=1
+  done < <(instances)
+  return $rc
+}
+
+# prove_one: the checks for one connection, the current instance's (INST) when there are several
+prove_one() {
+  local fails=0
+  ok() { echo "PASS $1"; }
+  no() { echo "FAIL $1"; fails=$((fails + 1)); }
+  local host port ns user pass prefix scheme base up="" uvar=IRIS_USERNAME pvar=IRIS_PASSWORD
+  if [[ -n "$INST" ]]; then
+    host=$(toml_in "$INST" host); port=$(toml_in "$INST" web_port); ns=$(toml_in "$INST" namespace)
+    prefix=$(toml_in "$INST" web_prefix); scheme=$(toml_in "$INST" scheme)
+    user=$(toml_in "$INST" username); pass=$(toml_in "$INST" password)
+    up=$(tr 'a-z' 'A-Z' <<<"$INST" | tr -c 'A-Z0-9\n' '_')
+    local iu="IRIS_USERNAME_$up" ip="IRIS_PASSWORD_$up"
+    user=${user:-${!iu:-}}; pass=${pass:-${!ip:-}}
+    uvar="$iu (or IRIS_USERNAME)"; pvar="$ip (or IRIS_PASSWORD)"
+  else
+    host=$(toml host); port=$(toml web_port); ns=$(toml namespace); prefix=$(toml web_prefix); scheme=$(toml scheme)
+    user=$(toml username); pass=$(toml password)
+  fi
+  user=${user:-${IRIS_USERNAME:-}}
+  pass=${pass:-${IRIS_PASSWORD:-}}
   if [[ -z "$pass" || -z "$user" ]]; then
-    no "credentials: set IRIS_USERNAME and IRIS_PASSWORD (in .claude/settings.local.json, then restart Claude Code); without them iris-interop-dev falls back to defaults"
+    no "credentials: set $uvar and $pvar (in .claude/settings.local.json, then restart Claude Code); without them iris-interop-dev falls back to defaults"
     echo "TESTS: $fails failed"; return 1
   fi
   base="${scheme:-http}://$host:$port${prefix:+/$prefix}/api/atelier"
@@ -647,7 +901,8 @@ prove() {
 
   # The probe goes through the plugin's edit hook exactly as Claude Code calls it.
   local dir name file payload out rc
-  dir=$(source_dirs | head -1); name="ZZIRISDEVPROBE$$"; file="$ROOT/$dir/$name.mac"
+  if [[ -n "$INST" ]]; then dir=$(instance_dirs "$INST" | head -1); else dir=$(source_dirs | head -1); fi
+  name="ZZIRISDEVPROBE$$"; file="$ROOT/$dir/$name.mac"
   [[ -e "$file" ]] && die "$file exists"
   PROBE_FILE=$file
   payload=$(jq -nc --arg f "$file" --arg c "$ROOT" '{hook_event_name: "PostToolUse", tool_name: "Write", tool_input: {file_path: $f}, cwd: $c}')
@@ -683,6 +938,7 @@ case "$MODE_ARG" in
   scm-class) scm_class "$@" ;;
   sync) exec "$KIT/scripts/sync.sh" "$@" ;;
   write) write "$@" ;;
+  add-instance) add_instance "$@" ;;
   migrate) migrate ;;
   prove) prove ;;
   *) sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;

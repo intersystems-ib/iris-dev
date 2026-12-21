@@ -230,5 +230,58 @@ EOF2
   reset ;;
 esac
 
+echo "== several IRIS instances (a stand-in that logs IRIS_SERVER and its arguments)"
+case "${OSTYPE:-}" in
+  msys* | cygwin*) echo "SKIP several instances: the stand-in is a script, not an .exe" ;;
+  *)
+  INS="$WORK/instdata"; mkdir -p "$INS/bin"
+  cp "$CLAUDE_PLUGIN_DATA/bin/uv" "$INS/bin/uv"
+  cat >"$INS/bin/iris-interop-dev" <<'EOF2'
+#!/usr/bin/env bash
+[[ "$1" == --version ]] && { echo "iris-interop-dev ${STUB_VERSION:-0.34.0}"; exit 0; }
+printf '%s\n' "${IRIS_SERVER:-}|$*" >>"$STUB_LOG"
+[[ "$1" == mcp ]] && { echo "SERVER=${IRIS_SERVER-unset} ARGS=$*"; exit 0; }
+cat >/dev/null
+[[ "$1" == sync ]] && printf '%s\n' '{"listed":1,"written":["A.mac"],"updated":[],"set_aside":[],"deleted_in_iris":[],"without_source":[],"unchanged":0,"check_only":false}'
+exit 0
+EOF2
+  chmod +x "$INS/bin/iris-interop-dev"
+  export STUB_LOG="$WORK/inst.log"
+  istub() {  # istub SCRIPT FILE [ARG]: like stub, against this stand-in
+    : >"$STUB_LOG"
+    payload "$2" | CLAUDE_PLUGIN_DATA="$INS" "$P/scripts/$1" ${3:+"$3"} >"$WORK/out" 2>"$WORK/err"
+    RC=$?; OUT=$(cat "$WORK/out"); ERR=$(cat "$WORK/err"); LOG=$(cat "$STUB_LOG")
+  }
+  mkdir -p "$PROJ/his" "$PROJ/stray"; printf 'ROUTINE HISX\nHISX Q\n' >"$PROJ/his/HISX.mac"; printf 'ROUTINE ZST\nZST Q\n' >"$PROJ/stray/ZST.mac"
+  conf '.environment = "existing" | .uploadOnSave = true | .sourceDirs = ["src", "his", "stray"]
+        | .instances = {lab: {sourceDirs: ["src"], sourceControl: "server", sync: {match: ["OM*"]}},
+                        his: {sourceDirs: ["his"], sourceControl: "client"}}'
+  printf 'mode = "operate"\n[instance.lab]\nhost = "h1"\n[instance.his]\nhost = "h2"\n' >"$PROJ/.iris-agentic-dev.toml"
+  istub post-edit.sh "$PROJ/src/rtn/OMORDL.mac"; logged "a file in lab's dirs is saved to lab, with lab's store and mode" "lab|hook post-edit --sync-store .claude/iris-dev-sync.lab.json --truth iris"
+  istub post-edit.sh "$PROJ/his/HISX.mac"; logged "a file in his's dirs is saved to his, with its own mode (client)" "his|hook post-edit --sync-store .claude/iris-dev-sync.his.json --truth files"
+  istub pre-edit.sh "$PROJ/src/rtn/OMORDL.mac"; logged "pre-edit: lab (IRIS is the truth) is checked" "lab|hook pre-edit --sync-store .claude/iris-dev-sync.lab.json"
+  istub pre-edit.sh "$PROJ/his/HISX.mac"; logged "pre-edit: his (client) is not" ""
+  istub post-edit.sh "$PROJ/stray/ZST.mac"; logged "a source dir no instance holds: nothing sent" ""
+  expect "a source dir no instance holds: says so" 0 'in none of the IRIS instances'
+  IRIS_SERVER=lab istub post-edit.sh "$PROJ/his/HISX.mac"; logged "an IRIS_SERVER in the environment does not choose: the folder does" "his|hook post-edit --sync-store .claude/iris-dev-sync.his.json --truth files"
+  istub sync.sh "$PROJ/src/rtn/OMORDL.mac" --hook; logged "session start: only the instance IRIS holds is synced, into its dir, with its scope" "lab|sync --sync-store .claude/iris-dev-sync.lab.json --dir src --match OM*"
+  expect "session start: the line names the instance" 0 '^iris-dev: instance lab: local copy in src/ synced from IRIS: 1 new'
+  istub sync.sh "$PROJ/src/rtn/OMORDL.mac" --check
+  expect "sync --check: one JSON line per instance, with its name" 0 '^\{"instance":"lab","listed":1'
+  STUB_VERSION=0.33.0 istub post-edit.sh "$PROJ/src/rtn/OMORDL.mac"; logged "a binary older than 0.34.0: nothing sent" ""
+  expect "a binary older than 0.34.0: the save is refused, naming setup" 2 'NOT compile-checked.*several IRIS instances.*0\.33\.0.*/iris-dev:setup'
+  STUB_VERSION=0.33.0 istub pre-edit.sh "$PROJ/src/rtn/OMORDL.mac"; expect "a binary older than 0.34.0: pre-edit refuses too" 2 'cannot tell them apart'
+  STUB_VERSION=0.33.0 istub sync.sh "$PROJ/src/rtn/OMORDL.mac"; logged "a binary older than 0.34.0: no sync" ""
+  STUB_VERSION=0.100.0 istub post-edit.sh "$PROJ/src/rtn/OMORDL.mac"; logged "versions compare as numbers (0.100.0 is newer than 0.34.0)" "lab|hook post-edit --sync-store .claude/iris-dev-sync.lab.json --truth iris"
+  ienv() { RC=0; OUT=$(IRIS_SERVER=his CLAUDE_PLUGIN_DATA="$INS" mcp "$PROJ" </dev/null 2>&1); RC=$?; ERR=""; }
+  ienv; expect "the MCP server starts with every instance, IRIS_SERVER removed" 0 '^SERVER=unset ARGS=mcp$'
+  STUB_VERSION=0.33.0 ienv; expect "the MCP server is not started on a binary older than 0.34.0" 1 'several IRIS instances.*0\.33\.0.*0\.34\.0.*/iris-dev:setup'
+  conf 'del(.instances) | .sourceDirs = ["src", "his"]'
+  printf 'host = "h1"\nweb_port = 1\nnamespace = "N"\n' >"$PROJ/.iris-agentic-dev.toml"
+  IRIS_SERVER=lab istub post-edit.sh "$PROJ/his/HISX.mac"; logged "one connection: a stray IRIS_SERVER is not passed on" "|hook post-edit --sync-store .claude/iris-dev-sync.json --truth files"
+  STUB_VERSION=0.33.0 istub post-edit.sh "$PROJ/his/HISX.mac"; logged "one connection: an older binary is fine" "|hook post-edit --sync-store .claude/iris-dev-sync.json --truth files"
+  reset ;;
+esac
+
 echo "TESTS: $checks checks, $fails failed"
 exit $((fails > 0))

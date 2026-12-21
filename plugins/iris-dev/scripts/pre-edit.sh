@@ -19,7 +19,6 @@ source "$(dirname "$0")/common.sh"
 
 payload=$(cat)
 [[ -f "$CONF" ]] || exit 0
-iris_truth || exit 0
 file=$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)
 [[ -n "$file" ]] || exit 0
 case "$file" in
@@ -30,6 +29,9 @@ file=$(upath "$file")
 # The folder, not the file: a Write may create the file.
 dir=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || exit 0
 in_dirs "$dir" "$(source_dirs)" || exit 0
+# With several instances, the mode and the copy are those of the instance the file belongs to.
+pick_instance "$dir" || exit 0
+iris_truth || exit 0
 
 IID="$BIN/iris-interop-dev$EXE"
 if [[ ! -x "$IID" ]]; then
@@ -37,4 +39,8 @@ if [[ ! -x "$IID" ]]; then
   exit 2
 fi
 [[ -f "$ROOT/.iris-agentic-dev.toml" ]] || exit 0
+if [[ -n "$INST" ]] && ! iid_serves_instances "$IID"; then
+  echo "$file cannot be checked against IRIS: this project has several IRIS instances and the installed iris-interop-dev ($("$IID" --version 2>&1 | head -1)) cannot tell them apart. Run /iris-dev:setup." >&2
+  exit 2
+fi
 cd "$ROOT" && exec "$IID" hook pre-edit --sync-store "$SYNC_STORE" <<<"$payload"
