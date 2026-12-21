@@ -22,16 +22,21 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 if sys.argv[1:] == ["--version"]:
     print("iris-interop-dev " + os.environ.get("FAKE_VERSION", "0.34.0")); sys.exit(0)
+def log(s):  # what this server saw, beside the project (the tests read it)
+    with open(os.path.join(os.getcwd(), "..", "fake.log"), "a") as f: f.write(s + "\n")
+log("start")
 if os.environ.get("FAKE_MODE") == "fail" or os.path.exists("FAIL"):
     print("Error: no password - refusing to continue", file=sys.stderr); sys.exit(1)
 init = None
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("method") == "initialize":
-        init = m["params"]
+        init = m["params"]; log("initialize " + str(m["id"]))
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": init["protocolVersion"],
               "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"},
               "instructions": "FAKE-INSTRUCTIONS"}}), flush=True)
+    elif m.get("method") == "notifications/initialized":
+        log("initialized")
     elif m.get("method") == "tools/list":
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "fake_tool",
               "inputSchema": {"type": "object"}}]}}), flush=True)
@@ -40,6 +45,11 @@ for line in sys.stdin:
                            "server": os.environ.get("IRIS_SERVER"), "cwd": os.getcwd()})
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}}), flush=True)
 '''
+
+
+def seen(work):
+    f = work / "fake.log"
+    return f.read_text().split("\n")[:-1] if f.exists() else []
 
 
 def check(name, ok, detail=""):
@@ -147,6 +157,8 @@ try:
           got.get("toolset") == "routines" and got.get("server") is None
           and Path(got.get("cwd", "")).resolve() == proj.resolve(), got)
     check("ready: the session ends when the client closes", s.close() == 0)
+    check("ready: one server, the session's initialize under its own id, then initialized",
+          seen(root / "ready") == ["start", "initialize 1", "initialized"], seen(root / "ready"))
 
     # 2. No connection file yet: a waiting server, not a failed one; then the bootstrap writes it.
     proj, data = setup(root / "notoml", toml=False)
@@ -166,6 +178,10 @@ try:
     c = s.request("tools/call", {"name": "fake_tool", "arguments": {}})
     got = json.loads(c["result"]["content"][0]["text"]) if c else {}
     check("toml written: the real server got the session's initialize", got.get("client") == "test-client", got)
+    # Under an id of its own, so its answer cannot be taken for one the client is waiting for; and
+    # followed by initialized, without which a server may refuse every request.
+    check("toml written: one server, initialize under the handover id, then initialized",
+          seen(root / "notoml") == ["start", "initialize iris-dev-handover", "initialized"], seen(root / "notoml"))
     s.close()
 
     # 3. The binary arrives after the session started (the session-start hook installs it).
@@ -189,6 +205,8 @@ try:
     check("server stops at start: its message is in the instructions", r and "no password" in r["result"]["instructions"], r)
     check("server stops at start: no tools change while nothing changes",
           s.wait(lambda m: m.get("method") == "notifications/tools/list_changed", 1.5) is None)
+    check("server stops at start: started once, not again at every poll",
+          seen(root / "fails").count("start") == 1, seen(root / "fails"))
     (proj / "FAIL").unlink()
     time.sleep(0.05)
     write_toml(proj)  # a new mtime: tried again
