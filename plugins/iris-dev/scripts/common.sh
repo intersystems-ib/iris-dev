@@ -53,6 +53,15 @@ esac
 upath() { if [[ -n "$WINDOWS" ]]; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 # npath PATH: a path as a native program reads it from a file (C:/Users/... on Windows)
 npath() { if [[ -n "$WINDOWS" ]]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+# rpath PATH: an absolute path as Claude Code's permission rules match it, to follow // in a rule.
+# On Windows Claude Code turns C:\Users\a into /c/Users/a before matching (permissions docs, "How
+# path patterns match"), so a rule written //C:/Users/a/** never matches anything.
+rpath() {
+  if [[ -n "$WINDOWS" ]]; then
+    local m; m=$(cygpath -m "$1")
+    printf '/%s%s\n' "$(printf '%s' "${m:0:1}" | tr 'A-Z' 'a-z')" "${m:2}"
+  else printf '%s\n' "$1"; fi
+}
 # The Python uv runs the MCP launcher (mcp.py) on.
 PY_REQ='>=3.9'
 

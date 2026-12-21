@@ -271,9 +271,20 @@ check "inside with --source-dir: refused" '[[ $rc != 0 ]] && grep -q "keeps no l
 echo "== server mode, separate layout with the working copy read-only"
 fresh separate
 mkdir -p "$WORK/svn-wc/App" && WCDIR="$(cd "$WORK/svn-wc" && pwd -P)"
+# The forms Windows needs: native (C:/Users/...) in the files, and /c/Users/... after the // of a
+# permission rule, the form Claude Code matches rules against there.
+case "${OSTYPE:-}" in
+  msys* | cygwin*) WCN=$(cygpath -m "$WCDIR"); WCR=$(printf '%s' "$WCN" | sed -E 's#^([A-Za-z]):#/\L\1#') ;;
+  *) WCN=$WCDIR WCR=$WCDIR ;;
+esac
 "$B" write "${EX[@]}" --pack interop --source-control server --working-copy "$WCDIR" >"$WORK/sp1" 2>&1; rc=$?
-check "separate: written, the working copy recorded" '[[ $rc == 0 ]] && C ".layout == \"separate\" and .workingCopy == \"'"$WCDIR"'\""'
-check "separate: the working copy readable, Edit and Write denied on it" 'S "(.permissions.additionalDirectories | index(\"'"$WCDIR"'\")) and (.permissions.deny | index(\"Edit(/'"$WCDIR"'/**)\")) and (.permissions.deny | index(\"Write(/'"$WCDIR"'/**)\"))"'
+[[ $rc == 0 ]] || sed 's/^/  | /' "$WORK/sp1"
+check "separate: written, the working copy recorded" '[[ $rc == 0 ]] && C ".layout == \"separate\" and .workingCopy == \"'"$WCN"'\""'
+check "separate: the working copy readable, Edit and Write denied on it" 'S "(.permissions.additionalDirectories | index(\"'"$WCN"'\")) and (.permissions.deny | index(\"Edit(/'"$WCR"'/**)\")) and (.permissions.deny | index(\"Write(/'"$WCR"'/**)\"))"'
+# rpath's Windows branch, on every OS: a stand-in cygpath answers for a D: drive with a space.
+mkdir -p "$WORK/fake-cygpath" && printf '#!/bin/sh\n[ "$1" = -m ] && echo "D:/Work Dir/wc"\n' >"$WORK/fake-cygpath/cygpath" && chmod +x "$WORK/fake-cygpath/cygpath"
+got=$(PATH="$WORK/fake-cygpath:$PATH"; source "$PLUGIN/scripts/common.sh" >/dev/null 2>&1; WINDOWS=1; rpath "/d/Work Dir/wc")
+check "rule path on Windows: lowercase drive, /d/Work Dir/wc not D:/Work Dir/wc" '[[ $got == "/d/Work Dir/wc" ]]'
 check "separate, interop: change code through the MCP, the copy follows" 'grep -q "hold a local copy of its code" "$P/CLAUDE.md" && grep -q "Bring" "$P/CLAUDE.md" && ! grep -q "\*\*After\*\* each edit, a hook saves it" "$P/CLAUDE.md" && no_tags'
 fresh separate-bad
 "$B" write "${EX[@]}" --pack interop --source-control server --working-copy "$WORK/nowhere" >"$WORK/sp2" 2>&1; rc=$?

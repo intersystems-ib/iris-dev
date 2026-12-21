@@ -391,7 +391,7 @@ write() {
     syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
       '{match: ., exclude: $x} | with_entries(select(.value != []))')
     jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --arg c "$NAME-iris" --argjson pub "$pubjson" \
-      --arg scm "$SCM" --arg provider "$PROVIDER" --arg layout "$LAYOUT" --arg wc "$WC" --argjson sync "$syncjson" \
+      --arg scm "$SCM" --arg provider "$PROVIDER" --arg layout "$LAYOUT" --arg wc "${WC:+$(npath "$WC")}" --argjson sync "$syncjson" \
       --argjson packs "$(jq -nc --args '$ARGS.positional' -- "${packs[@]}")" --argjson upload "$upload" '{
         sourceDirs: $ARGS.positional,
         environment: $mode,
@@ -439,8 +439,8 @@ write() {
       (["cls", "mac", "int", "inc"] | map("Edit(./**/*." + . + ")", "Write(./**/*." + . + ")"))) | unique)'
   fi
   if [[ -n "$WC" ]]; then
-    # An absolute path in a permission rule starts with //.
-    local wcr; wcr="/$(npath "$WC")"
+    # An absolute path in a permission rule starts with //, then the path in rpath's form.
+    local wcr; wcr="/$(rpath "$WC")"
     settings_merge "$s" --arg wc "$(npath "$WC")" --arg r "$wcr" '
       .permissions.additionalDirectories = (((.permissions.additionalDirectories // []) + [$wc]) | unique)
       | .permissions.deny = (((.permissions.deny // []) + ["Edit(\($r)/**)", "Write(\($r)/**)"]) | unique)'
