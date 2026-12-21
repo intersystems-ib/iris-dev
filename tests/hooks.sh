@@ -132,6 +132,12 @@ mcp_tools() {  # the tool names the server lists for the fixture project
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 3) \
     | mcp "$PROJ" 2>"$WORK/mcp.err" | jq -r 'select(.id == 2) | .result.tools[].name' 2>/dev/null
 }
+mcp_say() {  # mcp_say DIR: initialize, then the server's version and its instructions, one per line
+  (printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"iris-dev-test","version":"0"}}}'; sleep 2) \
+    | mcp "$1" 2>"$WORK/mcp.err" | jq -r 'select(.id == 1) | "VERSION=\(.result.serverInfo.version)", .result.instructions' 2>/dev/null | tr -d '\r'
+}
+started() { sed -n 's/.*stopped at start (\(.*\))\. Its tools appear.*/\1/p'; }  # what a server that stopped said
 # IRIS_TOOLSET as a user-scope server would have it: iris-dev's server must not take it.
 RC=0; OUT=$(IRIS_TOOLSET=interop mcp_tools); ERR=""
 expect "legacy pack: the routines profile, language and global tools" 0 '^iris_execute$' '^iris_doc$' '^iris_test$' '^iris_global$'
@@ -144,11 +150,12 @@ conf '.packs = ["legacy", "interop"]'
 RC=0; OUT=$(mcp_tools); ERR=""
 expect "both packs: production and global tools" 0 '^iris_production$' '^iris_global$'
 conf '.toolset = "routnes"'
-RC=0; OUT=$(mcp "$PROJ" </dev/null 2>&1); RC=$?
-expect "an explicit toolset the binary lacks: refuses to start, naming the profiles" 1 'routnes' 'Valid profiles: .*routines'
+# Never a failed start: Claude Code skips a server that failed for 15 minutes, in new sessions too.
+RC=0; OUT=$(mcp_say "$PROJ"); RC=$?
+expect "an explicit toolset the binary lacks: a waiting server, naming the profiles" 0 '^VERSION=waiting$' 'routnes' 'Valid profiles: .*routines'
 reset
-RC=0; OUT=$(mcp "$WORK/nowhere" </dev/null 2>&1); RC=$?
-expect "no connection file: refuses to start, naming the bootstrap" 1 'no \.iris-agentic-dev\.toml' '/iris-dev:bootstrap'
+RC=0; OUT=$(mcp_say "$WORK/nowhere"); RC=$?
+expect "no connection file: a waiting server, naming the bootstrap" 0 '^VERSION=waiting$' 'no \.iris-agentic-dev\.toml' '/iris-dev:bootstrap'
 
 echo "== MCP server entry point: what it passes the server (a stand-in that prints its environment)"
 case "${OSTYPE:-}" in
@@ -156,9 +163,10 @@ case "${OSTYPE:-}" in
   *)
   ENVD="$WORK/envdata"; mkdir -p "$ENVD/bin"
   cp "$CLAUDE_PLUGIN_DATA/bin/uv" "$ENVD/bin/uv"
-  printf '#!/usr/bin/env bash\necho "TOOLSET=$IRIS_TOOLSET SCM=$IRIS_INTEROP_SCM CWD=$PWD ARGS=$*"\n' >"$ENVD/bin/iris-interop-dev"
+  # It prints its environment on stderr and stops, which the waiting server reports.
+  printf '#!/usr/bin/env bash\necho "TOOLSET=$IRIS_TOOLSET SCM=$IRIS_INTEROP_SCM CWD=$PWD ARGS=$*" >&2; exit 1\n' >"$ENVD/bin/iris-interop-dev"
   chmod +x "$ENVD/bin/iris-interop-dev"
-  menv() { RC=0; OUT=$(IRIS_TOOLSET=interop IRIS_INTEROP_SCM=ccr CLAUDE_PLUGIN_DATA="$ENVD" mcp "$PROJ" </dev/null 2>&1); RC=$?; ERR=""; }
+  menv() { RC=0; OUT=$(IRIS_TOOLSET=interop IRIS_INTEROP_SCM=ccr CLAUDE_PLUGIN_DATA="$ENVD" mcp_say "$PROJ" | started); RC=$?; ERR=""; }
   menv;                                        expect "defaults: routines, client, in the project, mode mcp; inherited values ignored" 0 "^TOOLSET=routines SCM=client CWD=$PROJ ARGS=mcp$"
   conf '.packs = ["interop"] | .sourceControl = "server"'
   menv;                                        expect "interop pack, server mode" 0 '^TOOLSET=interop SCM=server '
@@ -240,7 +248,7 @@ case "${OSTYPE:-}" in
 #!/usr/bin/env bash
 [[ "$1" == --version ]] && { echo "iris-interop-dev ${STUB_VERSION:-0.34.0}"; exit 0; }
 printf '%s\n' "${IRIS_SERVER:-}|$*" >>"$STUB_LOG"
-[[ "$1" == mcp ]] && { echo "SERVER=${IRIS_SERVER-unset} ARGS=$*"; exit 0; }
+[[ "$1" == mcp ]] && { echo "SERVER=${IRIS_SERVER-unset} ARGS=$*" >&2; exit 1; }
 cat >/dev/null
 [[ "$1" == sync ]] && printf '%s\n' '{"listed":1,"written":["A.mac"],"updated":[],"set_aside":[],"deleted_in_iris":[],"without_source":[],"unchanged":0,"check_only":false}'
 exit 0
@@ -273,9 +281,9 @@ EOF2
   STUB_VERSION=0.33.0 istub pre-edit.sh "$PROJ/src/rtn/OMORDL.mac"; expect "a binary older than 0.34.0: pre-edit refuses too" 2 'cannot tell them apart'
   STUB_VERSION=0.33.0 istub sync.sh "$PROJ/src/rtn/OMORDL.mac"; logged "a binary older than 0.34.0: no sync" ""
   STUB_VERSION=0.100.0 istub post-edit.sh "$PROJ/src/rtn/OMORDL.mac"; logged "versions compare as numbers (0.100.0 is newer than 0.34.0)" "lab|hook post-edit --sync-store .claude/iris-dev-sync.lab.json --truth iris"
-  ienv() { RC=0; OUT=$(IRIS_SERVER=his CLAUDE_PLUGIN_DATA="$INS" mcp "$PROJ" </dev/null 2>&1); RC=$?; ERR=""; }
-  ienv; expect "the MCP server starts with every instance, IRIS_SERVER removed" 0 '^SERVER=unset ARGS=mcp$'
-  STUB_VERSION=0.33.0 ienv; expect "the MCP server is not started on a binary older than 0.34.0" 1 'several IRIS instances.*0\.33\.0.*0\.34\.0.*/iris-dev:setup'
+  ienv() { RC=0; OUT=$(IRIS_SERVER=his CLAUDE_PLUGIN_DATA="$INS" mcp_say "$PROJ"); RC=$?; ERR=""; }
+  ienv; OUT=$(started <<<"$OUT"); expect "the MCP server starts with every instance, IRIS_SERVER removed" 0 '^SERVER=unset ARGS=mcp$'
+  STUB_VERSION=0.33.0 ienv; expect "the MCP server is not started on a binary older than 0.34.0: waiting, naming setup" 0 '^VERSION=waiting$' 'several IRIS instances.*0\.33\.0.*0\.34\.0.*/iris-dev:setup'
   conf 'del(.instances) | .sourceDirs = ["src", "his"]'
   printf 'host = "h1"\nweb_port = 1\nnamespace = "N"\n' >"$PROJ/.iris-agentic-dev.toml"
   IRIS_SERVER=lab istub post-edit.sh "$PROJ/his/HISX.mac"; logged "one connection: a stray IRIS_SERVER is not passed on" "|hook post-edit --sync-store .claude/iris-dev-sync.json --truth files"

@@ -344,11 +344,16 @@ write() {
     ((${#dirs[@]})) || while IFS= read -r x; do [[ -n "$x" ]] && dirs+=("$x"); done < <(jq -r '.sourceDirs[]' <<<"$d")
     # With IRIS as the truth the code may not be in the repository yet: bootstrap.sh sync takes it.
     ((${#dirs[@]})) || ! $truth || dirs=(src)
+    # A new project, with no ObjectScript at all yet (headerless routines included), gets src/, the
+    # folder the interop conventions write to: refusing it sent the agent looking for a flag.
+    local fresh=false
+    jq -e '.files.routines == 0 and .files.classes == 0 and (.headerless | length) == 0' <<<"$d" >/dev/null && fresh=true
+    ((${#dirs[@]})) || ! $fresh || dirs=(src)
     ((${#dirs[@]})) || die "no source directory: no ObjectScript with headers in a folder. Pass --source-dir (or, for routines without a header, run /iris-legacy:init first)."
     for x in "${dirs[@]}"; do
       [[ "$x" != . && "$x" != /* && "$x" != *..* && "$x" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--source-dir $x: not a folder inside the project"
       if [[ ! -d "$ROOT/$x" ]]; then
-        $truth || die "--source-dir $x: not a folder inside the project"
+        $truth || $fresh || die "--source-dir $x: not a folder inside the project"
         mkdir -p "$ROOT/$x"
       fi
     done
@@ -874,7 +879,10 @@ prove_one() {
 
   local c
   c=$(http "$base/"); [[ $c == 200 ]] && ok "Atelier REST answers at $base" || no "Atelier REST at $base: HTTP $c (000: not reachable; 401: credentials; 404: no /api on that web server)"
-  c=$(http "$base/v1/$ns/docnames/CLS"); [[ $c == 200 ]] && ok "namespace $ns" || no "namespace $ns: HTTP $c"
+  # The namespace's own entry (a few hundred bytes, 404 when it does not exist), not its class
+  # listing: in an IRIS for Health namespace that is 1.6 MB, and the first, uncached request ran
+  # past the 10 s limit on a Windows instance and failed the check with HTTP 000.
+  c=$(http "$base/v1/$ns"); [[ $c == 200 ]] && ok "namespace $ns" || no "namespace $ns: HTTP $c"
   [[ $fails == 0 ]] || { echo "TESTS: $fails failed"; return 1; }
 
   # Under source control in IRIS, the namespace's hooks would record a probe routine (CCR queues

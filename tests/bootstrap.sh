@@ -134,6 +134,15 @@ sed -i.bak '/^\.claude\/iris-dev-conflicts\/$/d' "$P/.gitignore" && rm -f "$P/.g
 check "a missing line comes back under the one iris-dev heading" '[[ $(grep -cxF "# iris-dev" "$P/.gitignore") == 1 ]] && grep -qxF ".claude/iris-dev-conflicts/" "$P/.gitignore"'
 check "the iris-dev block is regenerated, notes outside it kept" '! grep -q "^EDITED" "$P/CLAUDE.md" && grep -q "^project note$" "$P/CLAUDE.md" && [[ $(grep -c "iris-dev:begin" "$P/CLAUDE.md") == 1 ]]'
 
+echo "== write, a new project with no code yet"
+empty new-interop
+"$B" write --mode existing --pack interop --source-control client --host localhost --web-port 80 --namespace APPDEV >"$WORK/wn" 2>&1; rc=$?
+check "client, no code at all: src/ is made, not refused" '[[ $rc == 0 && -d "$P/src" ]] && C ".sourceDirs == [\"src\"] and .sourceControl == \"client\""'
+empty headerless-only
+mkdir -p "$P/rtn" && printf 'ABC ; no header\n quit\n' >"$P/rtn/ABC.mac"
+"$B" write --mode existing --pack legacy --source-control client --host localhost --web-port 80 --namespace APPDEV >"$WORK/wh" 2>&1; rc=$?
+check "client, only headerless routines: still refused, init named" '[[ $rc != 0 ]] && grep -q "iris-legacy:init" "$WORK/wh" && [[ ! -e "$P/src" ]]'
+
 echo "== write, existing instance, interop pack"
 fresh existing
 printf '# Our app\n\nKeep me.\n' >"$P/CLAUDE.md"
