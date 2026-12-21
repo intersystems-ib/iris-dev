@@ -3,7 +3,7 @@
 # tests/fixtures/releases/ (captured once on 2026-11-02, cut down to the fields the script reads)
 # and refuses everything else, so a tool download fails the test. The pins are a copy of the ones
 # the fixtures were captured against (tests/fixtures/releases/versions.json), so the test does not
-# depend on the kit's current pins and never touches them. Prints PASS/FAIL per check.
+# depend on iris-dev's current pins and never touches them. Prints PASS/FAIL per check.
 #
 # The fixtures hold three new releases (iris-interop-dev v0.27.0-interop, ast-grep 0.51.1,
 # tree-sitter-objectscript 1.11.0) and none for ascot (0.4.3); the declarations case adds an ascot
@@ -11,7 +11,7 @@
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 WATCH="$KIT/tools/release-watch.sh"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/iris-legacy-rw.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/iris-dev-rw.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 fails=0
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
@@ -49,7 +49,7 @@ ORIG="$WORK/versions.orig.json"; cp "$VERSIONS" "$ORIG"
 unset GITHUB_TOKEN GH_TOKEN
 
 # setup.sh's own pin() reads the result, so the test checks what the installer will see.
-eval "$(sed -n '/^pin() {/,/^}/p' "$KIT/plugins/iris-legacy/scripts/setup.sh")"
+eval "$(sed -n '/^pin() {/,/^}/p' "$KIT/plugins/iris-dev/scripts/setup.sh")"
 pin_on() { PLATFORM=$1 pin "$2" "$3"; }  # pin_on PLATFORM TOOL FIELD
 v() { jq -r "$1" "$VERSIONS"; }
 fx_sha() { jq -r --arg n "$2" '.[0].assets[] | select(.name == $n) | .digest | ltrimstr("sha256:")' "$FX/github/$1.json"; }
@@ -173,8 +173,7 @@ check "report names where the declarations come from" 'grep -q "ascot: declarati
 "$WATCH" --write ascot >"$WORK/dc1" 2>&1; rc=$?
 check "ascot bump: version, and the declarations sha512 from npm's integrity" \
   '[[ $rc == 0 && $(v .ascot.version) == 0.7.0 && $(v .ascot.declarations.sha512) == 3cd35d3b33a8121de87d16d583ec43d200197dca3cd674669b34a55627e90726561e1069c6ca899ae607a193224f82ef3faf29c63030fcab4db773c978f8505a ]]'
-check "ascot bump: setup.sh reads the declarations of the new version" \
-  '[[ $(pin_on linux-x86_64 ascot decl_url) == https://registry.npmjs.org/@intersystems-community/ascot/-/ascot-0.7.0.tgz && $(pin_on linux-x86_64 ascot decl_sha512) == $(v .ascot.declarations.sha512) ]]'
+# (Whether an installer reads the declarations is iris-legacy's test: iris-dev pins no ascot.)
 cp "$WORK/decl.json" "$VERSIONS"; rm "$FX/npm/@intersystems-community/ascot/0.7.0.json"
 "$WATCH" --write ascot >"$WORK/dc2" 2>&1; rc=$?
 check "no npm package for the new version yet: refused, nothing written" \
@@ -183,14 +182,14 @@ check "no npm package for the new version yet: refused, nothing written" \
 echo "== pr"
 reset
 REPO="$WORK/repo"
-mkdir -p "$REPO/tools" "$REPO/plugins/iris-legacy"
-cp "$WATCH" "$REPO/tools/" && cp "$ORIG" "$REPO/plugins/iris-legacy/versions.json"
+mkdir -p "$REPO/tools" "$REPO/plugins/iris-dev"
+cp "$WATCH" "$REPO/tools/" && cp "$ORIG" "$REPO/plugins/iris-dev/versions.json"
 git -C "$REPO" init -q -b main && git -C "$REPO" add -A && git -C "$REPO" -c user.name=t -c user.email=t@t commit -q -m base
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 (unset VERSIONS; "$REPO/tools/release-watch.sh" --pr ast-grep) >"$WORK/pr1" 2>&1; rc=$?
 check "--pr ast-grep: exit 0, branch pin/ast-grep-0.51.1" '[[ $rc == 0 ]] && git -C "$REPO" rev-parse -q --verify pin/ast-grep-0.51.1 >/dev/null'
 check "--pr: back on the starting branch, tree clean" '[[ $(git -C "$REPO" symbolic-ref --short HEAD) == main && -z $(git -C "$REPO" status --porcelain) ]]'
-check "--pr: one commit, versions.json only" '[[ $(git -C "$REPO" rev-list --count main..pin/ast-grep-0.51.1) == 1 && $(git -C "$REPO" diff --name-only main pin/ast-grep-0.51.1) == plugins/iris-legacy/versions.json ]]'
+check "--pr: one commit, versions.json only" '[[ $(git -C "$REPO" rev-list --count main..pin/ast-grep-0.51.1) == 1 && $(git -C "$REPO" diff --name-only main pin/ast-grep-0.51.1) == plugins/iris-dev/versions.json ]]'
 check "--pr: commit title" '[[ $(git -C "$REPO" log -1 --format=%s pin/ast-grep-0.51.1) == "Pin ast-grep 0.51.1" ]]'
 check "--pr: body has the table, the test placeholder and the notes" \
   'grep -q "| ast-grep | 0.51.0 | 0.51.1 |" "$WORK/pr1" && grep -q "_Not run yet._" "$WORK/pr1" && grep -q "### ast-grep 0.51.1" "$WORK/pr1"'
@@ -202,10 +201,10 @@ check "--pr with no tool: one branch pin/2026-11-02 for the three" \
 check "--pr: test results from RELEASE_WATCH_TESTS" 'grep -q "smoke.sh: 18 passed" "$WORK/pr2" && ! grep -q "_Not run yet._" "$WORK/pr2"'
 (unset VERSIONS; "$REPO/tools/release-watch.sh" --pr ast-grep) >"$WORK/pr3" 2>&1; rc=$?
 check "--pr: an existing branch is refused" '[[ $rc == 1 ]] && grep -q "branch pin/ast-grep-0.51.1 already exists" "$WORK/pr3"'
-echo '{}' >"$REPO/plugins/iris-legacy/versions.json"
+echo '{}' >"$REPO/plugins/iris-dev/versions.json"
 (unset VERSIONS; "$REPO/tools/release-watch.sh" --pr iris-interop-dev) >"$WORK/pr4" 2>&1; rc=$?
 check "--pr: uncommitted versions.json refused" '[[ $rc == 1 ]]'
-git -C "$REPO" checkout -q -- plugins/iris-legacy/versions.json
+git -C "$REPO" checkout -q -- plugins/iris-dev/versions.json
 "$WATCH" --write --push >/dev/null 2>&1; rc=$?
 check "--push without --pr refused" '[[ $rc == 1 ]] && cmp -s "$VERSIONS" "$ORIG"'
 check "no download in any case" '! grep -Ev "^https://(api.github.com/repos/[^/]+/[^/]+/releases|pypi.org/pypi/|registry.npmjs.org/@[^/]+/[^/]+/[0-9][^/]*$)" "$CALLS"'

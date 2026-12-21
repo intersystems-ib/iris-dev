@@ -1,9 +1,9 @@
-# Tests: the offline suites on Linux, macOS and Windows (in Git Bash, where Claude Code runs the
-# kit's hooks on Windows), for every pull request and every push to main. The runners have no
-# IRIS, so the live checks skip. setup.sh downloads the pinned tools first, the kit's own jq and uv
-# among them, and checks each published sha256; nothing else installs uv. Every suite runs, also
-# after another one failed. install-windows: install.ps1 as on a student's Windows machine, then
-# Claude Code itself starts the kit's MCP server.
+# Tests: the offline suites on Linux, macOS and Windows (in Git Bash, where Claude Code runs
+# iris-dev's hooks on Windows), for every pull request and every push to main. The runners have no
+# IRIS, so the live checks skip. setup.sh downloads the pinned tools first, iris-dev's own jq and
+# uv among them, and checks each published sha256; nothing else installs uv. Every suite runs, also
+# after another one failed. install-windows: install.ps1 as on a developer's Windows machine, then
+# Claude Code itself starts iris-dev's MCP server.
 name: tests
 
 on:
@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45   # Windows: report.sh alone takes about 18 minutes in Git Bash
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -32,22 +32,18 @@ jobs:
       - name: Install the pinned tools
         run: |
           # On Windows, the C:/... form Claude Code gives the hooks.
-          data="$RUNNER_TEMP/kit-data"
-          [[ "$RUNNER_OS" == Windows ]] && data="$(cygpath -m "$RUNNER_TEMP")/kit-data"
-          echo "IRIS_LEGACY_TEST_DATA=$data" >> "$GITHUB_ENV"
-          CLAUDE_PLUGIN_DATA="$data" plugins/iris-legacy/scripts/setup.sh
-          # The suites call uv and jq themselves too: the kit's (a runner may have neither).
+          data="$RUNNER_TEMP/iris-dev-data"
+          [[ "$RUNNER_OS" == Windows ]] && data="$(cygpath -m "$RUNNER_TEMP")/iris-dev-data"
+          echo "IRIS_DEV_TEST_DATA=$data" >> "$GITHUB_ENV"
+          CLAUDE_PLUGIN_DATA="$data" plugins/iris-dev/scripts/setup.sh
+          # The suites call uv and jq themselves too: iris-dev's (a runner may have neither).
           echo "$data/bin" >> "$GITHUB_PATH"
 
       - run: tests/smoke.sh
         if: ${{ !cancelled() }}
       - run: tests/hooks.sh
         if: ${{ !cancelled() }}
-      - run: tests/skills.sh
-        if: ${{ !cancelled() }}
       - run: tests/bootstrap.sh
-        if: ${{ !cancelled() }}
-      - run: tests/report.sh
         if: ${{ !cancelled() }}
       # The release watch is maintainer tooling that runs on the Linux runner (release-watch.yml).
       - run: tests/release-watch.sh
@@ -66,23 +62,23 @@ jobs:
           New-Item -ItemType Directory -Force $proj | Out-Null
           git -C $proj init -q
           $env:Path = ($env:Path -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'jq.exe')) }) -join ';'
-          $env:IRIS_LEGACY_PROJECT = $proj
-          $env:IRIS_LEGACY_MARKETPLACE = $env:GITHUB_WORKSPACE
-          $env:IRIS_LEGACY_FORCE_GIT = '1'
+          $env:IRIS_DEV_PROJECT = $proj
+          $env:IRIS_DEV_MARKETPLACE = $env:GITHUB_WORKSPACE
+          $env:IRIS_DEV_FORCE_GIT = '1'
           & .\install.ps1
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          "IRIS_LEGACY_PROJECT=$proj" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "IRIS_DEV_PROJECT=$proj" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: again, through irm | iex as the README has it (idempotent)
         shell: powershell
         run: |
-          $env:IRIS_LEGACY_MARKETPLACE = $env:GITHUB_WORKSPACE
+          $env:IRIS_DEV_MARKETPLACE = $env:GITHUB_WORKSPACE
           # In a child PowerShell, like the README's one-liner: no script path there, so no exit.
           $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'Get-Content -Raw .\install.ps1 | Invoke-Expression' 2>&1 | Out-String
           $out
           if ($out -match '(?m)^failed' -or $out -match 'not fully installed') { exit 1 }
 
-      - name: checks, and Claude Code starts the kit's MCP server
+      - name: checks, and Claude Code starts iris-dev's MCP server
         shell: powershell
         run: |
           $fails = 0
@@ -92,34 +88,34 @@ jobs:
           Check 'CLAUDE_CODE_GIT_BASH_PATH set for the user, to that bash' ($bash -eq (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin\bash.exe'))
           $claude = Join-Path $HOME '.local\bin\claude.exe'
           Check 'Claude Code installed' (Test-Path $claude)
-          $s = Get-Content -Raw (Join-Path $env:IRIS_LEGACY_PROJECT '.claude\settings.json') | ConvertFrom-Json
-          Check 'the project enables the plugin' ($s.enabledPlugins.'iris-legacy@iris-legacy-kit' -eq $true)
-          $bin = Join-Path $HOME '.claude\plugins\data\iris-legacy-iris-legacy-kit\bin'
-          foreach ($t in 'jq', 'uv', 'iris-interop-dev', 'ascot', 'ast-grep') { Check "$t.exe installed in the plugin data" (Test-Path (Join-Path $bin "$t.exe")) }
+          $s = Get-Content -Raw (Join-Path $env:IRIS_DEV_PROJECT '.claude\settings.json') | ConvertFrom-Json
+          Check 'the project enables the plugin' ($s.enabledPlugins.'iris-dev@intersystems-ib' -eq $true)
+          $bin = Join-Path $HOME '.claude\plugins\data\iris-dev-intersystems-ib\bin'
+          foreach ($t in 'jq', 'uv', 'iris-interop-dev') { Check "$t.exe installed in the plugin data" (Test-Path (Join-Path $bin "$t.exe")) }
           # A project the bootstrap would have written, pointing at no IRIS: the server starts anyway.
-          Copy-Item tests\fixtures\oms\.iris-agentic-dev.toml $env:IRIS_LEGACY_PROJECT
-          Set-Content -Encoding ascii (Join-Path $env:IRIS_LEGACY_PROJECT '.claude\iris-legacy.json') '{"sourceDirs": ["src"]}'
+          Copy-Item tests\fixtures\oms\.iris-agentic-dev.toml $env:IRIS_DEV_PROJECT
+          Set-Content -Encoding ascii (Join-Path $env:IRIS_DEV_PROJECT '.claude\iris-dev.json') '{"sourceDirs": ["src"], "packs": ["legacy"]}'
           # Claude Code checks no MCP server in a folder whose trust prompt was never accepted
           # ("Not checked (folder not trusted; run `claude` here)", seen 2026-12-11). Nobody can
           # answer the prompt on the runner, so record it as accepted, as the prompt does.
           $cfgPath = Join-Path $HOME '.claude.json'
           $cfg = if (Test-Path $cfgPath) { Get-Content -Raw $cfgPath | ConvertFrom-Json } else { [pscustomobject]@{} }
           if (-not $cfg.projects) { $cfg | Add-Member -Force -NotePropertyName projects -NotePropertyValue ([pscustomobject]@{}) }
-          $dir = (Resolve-Path $env:IRIS_LEGACY_PROJECT).Path
+          $dir = (Resolve-Path $env:IRIS_DEV_PROJECT).Path
           foreach ($key in @($dir, ($dir -replace '\\', '/'))) {
             $cfg.projects | Add-Member -Force -NotePropertyName $key -NotePropertyValue ([pscustomobject]@{ hasTrustDialogAccepted = $true })
           }
           # UTF-8 without a BOM: Windows PowerShell's `-Encoding utf8` writes one, which JSON.parse refuses.
           [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding $false))
-          Push-Location $env:IRIS_LEGACY_PROJECT
+          Push-Location $env:IRIS_DEV_PROJECT
           $list = & $claude mcp list 2>&1 | Out-String
           Pop-Location
           $list
-          Check 'claude mcp list: the kit''s server connects' ($list -match '(?m)iris-legacy.*iris.*Connected')
+          Check 'claude mcp list: iris-dev''s server connects' ($list -match '(?m)iris-dev.*iris.*Connected')
           if ($fails -gt 0) {
             # What the server says when started by hand the same way, with the plugin's data dir
             $env:CLAUDE_PLUGIN_DATA = Split-Path -Parent $bin
             $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
-            $init | & (Join-Path $bin 'uv.exe') run --quiet --no-project --script (Join-Path $env:GITHUB_WORKSPACE 'plugins\iris-legacy\scripts\mcp.py') $env:IRIS_LEGACY_PROJECT 2>&1 | Out-String
+            $init | & (Join-Path $bin 'uv.exe') run --quiet --no-project --script (Join-Path $env:GITHUB_WORKSPACE 'plugins\iris-dev\scripts\mcp.py') $env:IRIS_DEV_PROJECT 2>&1 | Out-String
             exit 1
           }

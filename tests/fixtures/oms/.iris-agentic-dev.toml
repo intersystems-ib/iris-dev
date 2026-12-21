@@ -1,5 +1,5 @@
 # Fixture connection: nothing listens on this port, so the compile hook must report that it
-# could not reach IRIS. tests/hooks.sh writes a live variant when the OMS demo stack answers.
+# could not reach IRIS. tests/hooks.sh writes a live variant when IRIS_DEV_TEST_LIVE names an instance.
 host = "localhost"
 web_port = 1
 namespace = "OMS"

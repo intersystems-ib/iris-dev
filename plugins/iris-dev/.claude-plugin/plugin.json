@@ -1,0 +1,19 @@
+{
+  "name": "iris-dev",
+  "displayName": "IRIS dev runtime",
+  "version": "1.0.0",
+  "description": "The InterSystems IRIS runtime for Claude Code: a pinned iris-interop-dev MCP server, the bootstrap that connects a project to its IRIS instance and settles where source control lives (client, server or none), and the edit loop that keeps local files and the namespace in step. The skill packs iris-legacy and iris-interop-skills depend on it.",
+  "author": {
+    "name": "Pierre-Yves Duquesnoy",
+    "url": "https://github.com/intersystems-ib"
+  },
+  "repository": "https://github.com/intersystems-ib/iris-dev",
+  "keywords": [
+    "intersystems",
+    "iris",
+    "objectscript",
+    "mcp",
+    "source-control"
+  ],
+  "license": "MIT"
+}
