@@ -1,6 +1,6 @@
 ---
 name: bootstrap
-description: Connect a project to its InterSystems IRIS instance for Claude Code - find the code, choose the skill packs (legacy routines and globals, interop productions, or both), connect to a Docker or an existing development IRIS, settle where source control lives (client, server or none, and in server mode the layout), write CLAUDE.md, the connection file, the runtime config and the project settings, take the local copy from IRIS when IRIS holds the truth, prove the connection and the edit loop, then run each pack's own init. Also migrates an iris-legacy 0.x project. Use when the user asks to bootstrap, onboard, set up or connect a project to IRIS, or when a hook or the MCP server says the project has no .iris-agentic-dev.toml or .claude/iris-dev.json.
+description: Connect a project to its InterSystems IRIS instance for Claude Code - find the code, choose the skill packs (legacy routines and globals, interop productions, or both), connect to a Docker or an existing development IRIS, settle where source control lives (client, server or none, and in server mode the layout), write CLAUDE.md, the connection file, the runtime config and the project settings, take the local copy from IRIS when IRIS holds the truth, prove the connection and the edit loop, then run each pack's own init. Also adds a second (or third) IRIS instance to a project, for example the interoperability instance beside the legacy application it integrates with, and migrates an iris-legacy 0.x project. Use when the user asks to bootstrap, onboard, set up or connect a project to IRIS, or when a hook or the MCP server says the project has no .iris-agentic-dev.toml or .claude/iris-dev.json.
 ---
 
 # Bootstrap a project for iris-dev
@@ -187,3 +187,42 @@ Run `git status` and `git diff --stat`, and tell the user:
   edit starts from IRIS's version, and a save that would overwrite someone else's is refused, with
   the edit set aside in `.claude/iris-dev-conflicts/yours/`. In server mode each developer
   connects as their own IRIS user, which check-outs are attributed to.
+
+## Adding another IRIS instance
+
+Use this when the project's code spans several IRIS instances, for example an interoperability
+instance and the legacy application it integrates with, each with its own folder. The project
+must be bootstrapped already, against an existing instance: a Docker project is refused, because
+instances are reached over HTTP only.
+
+1. Ask the user for the new instance: a short name (letters, digits, `-`, `_`), host, web port,
+   namespace, where its source control lives (step 3's question, for this instance alone), and
+   the folder its code lives in. That folder must be apart from every other instance's folder.
+2. The first time, also ask for a name for the instance the project already uses
+   (`--first-name`). That connection becomes the first instance, keeping its folders, mode and
+   sync store.
+3. Run it:
+
+   ```bash
+   "$S" add-instance --name his --host his-dev.example --web-port 57772 --namespace HISDEV \
+     --source-control client --source-dir his --first-name lab
+   ```
+
+   The same refusals as `write` apply: a production-looking namespace or host needs the user's
+   confirmation (`--not-production`); `--provider`, `--sync-match` and `--sync-exclude` work as
+   for `write`.
+4. The connection file now has `mode = "operate"` and one `[instance.<name>]` block per instance.
+   `.claude/iris-dev.json` maps each instance to its folders and mode, and `CLAUDE.md` gets a
+   section listing the instances. Each developer adds `IRIS_USERNAME_<NAME>` and
+   `IRIS_PASSWORD_<NAME>` to `.claude/settings.local.json` when the shared credentials are not
+   right for that instance (the script prints the variable names), then restarts Claude Code. The
+   server reads the instances at startup.
+5. The installed iris-interop-dev must be 0.34.0 or later: an older one would read the file as
+   one connection and fall back to another instance, so the hooks and the server refuse it. Run
+   `/iris-dev:setup` if `prove` says so.
+6. Run `"$S" prove`: it checks each instance in turn. When IRIS holds the new instance's code,
+   run `"$S" sync` to take its local copy.
+
+From then on, every IRIS tool call names its instance (`server: "<name>"`), and `check_config`
+without `server` lists them all. An edit is sent to the instance whose folder holds the file, with
+that instance's source-control mode.

@@ -20,7 +20,8 @@
 #   anything else, or not an iris-dev project  exit 0, silent
 #
 # The connection and namespace come from the project's .iris-agentic-dev.toml, the file the MCP
-# server reads, so the hook and the agent's tools talk to the same instance and namespace.
+# server reads, so the hook and the agent's tools talk to the same instance and namespace. With
+# several instances, the file goes to the instance whose source dirs hold it (common.sh).
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
 
@@ -57,6 +58,10 @@ if ! in_dirs "$dir" "$(source_dirs)"; then
   note "$file is outside this project's source dirs ($(source_dirs | paste -sd, -)), so it was NOT uploaded or compiled."
   exit 0
 fi
+if ! pick_instance "$dir"; then
+  note "$file is in none of the IRIS instances' source dirs (\"instances\" in .claude/iris-dev.json), so it was NOT uploaded or compiled."
+  exit 0
+fi
 
 IID="$BIN/iris-interop-dev$EXE"
 if [[ ! -x "$IID" ]]; then
@@ -65,6 +70,10 @@ if [[ ! -x "$IID" ]]; then
 fi
 if [[ ! -f "$ROOT/.iris-agentic-dev.toml" ]]; then
   echo "$file was NOT compile-checked: no .iris-agentic-dev.toml in $ROOT says which IRIS to use." >&2
+  exit 2
+fi
+if [[ -n "$INST" ]] && ! iid_serves_instances "$IID"; then
+  echo "$file was NOT compile-checked: this project has several IRIS instances and the installed iris-interop-dev ($("$IID" --version 2>&1 | head -1)) cannot tell them apart. Run /iris-dev:setup." >&2
   exit 2
 fi
 # The source-control mode decides how the save is made (common.sh, sync_flags): checked against

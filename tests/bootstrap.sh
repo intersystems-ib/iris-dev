@@ -295,6 +295,60 @@ check "a working copy inside the project: refused, pointing at the inside layout
 "$B" write "${EX[@]}" --pack interop --source-control none --working-copy "$WCDIR" >"$WORK/sp4" 2>&1; rc=$?
 check "--working-copy outside server mode: refused" '[[ $rc != 0 ]] && grep -q "\-\-working-copy is for server mode" "$WORK/sp4"'
 
+echo "== add-instance: a second IRIS instance"
+fresh inst
+"$B" write "${EX[@]}" --pack interop --pack legacy --source-control server --provider CCR --sync-match 'OM*' >/dev/null 2>&1
+printf '{"docs":{}}\n' >"$P/.claude/iris-dev-sync.json"
+cp "$P/.iris-agentic-dev.toml" "$WORK/inst.toml"; cp "$P/.claude/iris-dev.json" "$WORK/inst.json"
+AI=(--name his --host his.example --web-port 57772 --namespace HISDEV --source-control client --source-dir his)
+mkdir -p "$P/his"
+"$B" add-instance "${AI[@]}" >"$WORK/ai0" 2>&1; rc=$?
+check "the first add-instance needs a name for the existing connection" '[[ $rc != 0 ]] && grep -q -- "--first-name NAME.*iris-dev.example:80, namespace APPDEV" "$WORK/ai0"'
+check "and changes nothing" 'cmp -s "$P/.iris-agentic-dev.toml" "$WORK/inst.toml" && cmp -s "$P/.claude/iris-dev.json" "$WORK/inst.json"'
+"$B" add-instance "${AI[@]}" --first-name app --source-dir src/rtn >"$WORK/ai1" 2>&1; rc=$?
+check "a folder inside another instance's folder is refused" '[[ $rc != 0 ]] && grep -q "src/rtn is inside src/" "$WORK/ai1" && cmp -s "$P/.claude/iris-dev.json" "$WORK/inst.json"'
+"$B" add-instance --name his --host prod-his.example --web-port 1 --namespace HIS --source-control client --source-dir his --first-name app >"$WORK/ai2" 2>&1; rc=$?
+check "a production-looking instance is refused" '[[ $rc != 0 ]] && grep -q "looks like production" "$WORK/ai2"'
+"$B" add-instance --name "a b" --host h --web-port 1 --namespace N --source-control client --source-dir his --first-name app >"$WORK/ai3" 2>&1; rc=$?
+check "a name that is not letters, digits, - and _ is refused" '[[ $rc != 0 ]] && grep -q "letters, digits" "$WORK/ai3"'
+"$B" add-instance "${AI[@]}" --first-name app >"$WORK/ai" 2>&1; rc=$?
+check "add-instance succeeds" '[[ $rc == 0 ]]'
+check "toml: mode operate, the first instance from the flat file, then the new one" '[[ $(grep -cE "^\[instance\.(app|his)\]$" "$P/.iris-agentic-dev.toml") == 2 ]] && grep -q "^mode = \"operate\"$" "$P/.iris-agentic-dev.toml" && ! grep -qE "^host = \"iris-dev.example\"$" <(sed -n "1,/^\[instance/p" "$P/.iris-agentic-dev.toml")'
+# tblock NAME KEYS: the KEYS lines (an ERE alternation) of the toml's [instance.NAME] block, on one line
+tblock() { awk -v s="[instance.$1]" '/^\[/ { f = ($0 == s); next } f' "$P/.iris-agentic-dev.toml" | grep -E "^($2) " | tr '\n' ' '; }
+check "toml: each instance's own host, namespace and mode" '[[ "$(tblock app "host|namespace|source_control")" == "host = \"iris-dev.example\" namespace = \"APPDEV\" source_control = \"server\" " && "$(tblock his "host|web_port|namespace|source_control")" == "host = \"his.example\" web_port = 57772 namespace = \"HISDEV\" source_control = \"client\" " ]]'
+check "runtime config: each instance's dirs, mode, provider and sync scope" 'C ".instances.app == {sourceDirs: [\"src\"], sourceControl: \"server\", provider: \"CCR\", sync: {match: [\"OM*\"]}} and .instances.his == {sourceDirs: [\"his\"], sourceControl: \"client\"}"'
+check "runtime config: every instance's dirs in sourceDirs; no project-wide sync or provider left" 'C ".sourceDirs == [\"src\", \"his\"] and (has(\"sync\") | not) and (has(\"provider\") | not)"'
+check "the sync store moved to the first instance's name" '[[ -f "$P/.claude/iris-dev-sync.app.json" && ! -e "$P/.claude/iris-dev-sync.json" ]]'
+check "gitignore: the instances' sync stores" 'grep -qxF ".claude/iris-dev-sync.*.json" "$P/.gitignore"'
+check "CLAUDE.md: the instances section, with each instance's row and the server= rule" 'grep -q "^<!-- iris-dev:instances:begin" "$P/CLAUDE.md" && grep -qF "| \`app\` | iris-dev.example:80 | \`APPDEV\` | \`src/\` | server |" "$P/CLAUDE.md" && grep -qF "| \`his\` | his.example:57772 | \`HISDEV\` | \`his/\` | client |" "$P/CLAUDE.md" && grep -q "server: \"<instance>\"" "$P/CLAUDE.md"'
+check "the interop skills see files: not every instance is under CCR" '! S ".env.IRIS_INTEROP_SCM" && [[ ! -e "$P/.claude/iis-scm" ]]'
+check "names the credential variables" 'grep -qF "IRIS_PASSWORD_HIS" "$WORK/ai"'
+check "the hooks find each file's instance" '(source "$PLUGIN/scripts/common.sh"; [[ "$(instance_of "$P/src/rtn")" == app && "$(instance_of "$P/his")" == his ]])'
+"$B" add-instance --name lab-2 --host lab.example --web-port 52773 --namespace LAB --source-control server --provider CCR --source-dir lab --sync-match 'LB*' >"$WORK/ai4" 2>&1; rc=$?
+check "a third instance: added, its folder created (IRIS holds its code)" '[[ $rc == 0 && -d "$P/lab" ]] && C ".instances[\"lab-2\"].sync.match == [\"LB*\"] and .sourceDirs == [\"src\", \"his\", \"lab\"]"'
+check "a third instance: one CLAUDE.md section, three rows" '[[ $(grep -c "^<!-- iris-dev:instances:begin" "$P/CLAUDE.md") == 1 && $(grep -cE "^\| \`(app|his|lab-2)\` " "$P/CLAUDE.md") == 3 ]]'
+check "a third instance: its folder is kept out of git (server)" 'grep -qxF "/lab/" "$P/.gitignore"'
+check "the variable name of lab-2 is IRIS_PASSWORD_LAB_2" 'grep -qF "IRIS_PASSWORD_LAB_2" "$WORK/ai4"'
+"$B" add-instance --name his --host h --web-port 1 --namespace N --source-control client --source-dir other >"$WORK/ai5" 2>&1; rc=$?
+check "an instance name that exists is refused" '[[ $rc != 0 ]] && grep -q "named his exists" "$WORK/ai5"'
+"$B" add-instance --name x --host h --web-port 1 --namespace N --source-control client --source-dir other --first-name y >"$WORK/ai6" 2>&1; rc=$?
+check "--first-name once instances exist is refused" '[[ $rc != 0 ]] && grep -q "only for the first add-instance" "$WORK/ai6"'
+fresh instd
+"$B" write --mode docker --pack legacy --name inst-d >/dev/null 2>&1
+"$B" add-instance "${AI[@]}" --first-name app >"$WORK/ai7" 2>&1; rc=$?
+check "a Docker project is refused (instances are HTTP only)" '[[ $rc != 0 ]] && grep -q "Docker stack, reached through the container" "$WORK/ai7" && ! grep -q "^\[instance" "$P/.iris-agentic-dev.toml"'
+fresh instk
+"$B" write "${EX[@]}" --pack interop --source-control client >/dev/null 2>&1
+echo 'container = "hand-added"' >>"$P/.iris-agentic-dev.toml"; mkdir -p "$P/his"
+"$B" add-instance "${AI[@]}" --first-name app >"$WORK/ai8" 2>&1; rc=$?
+check "an existing-instance file that names a container is refused too" '[[ $rc != 0 ]] && grep -q "names a container" "$WORK/ai8" && ! grep -q "^\[instance" "$P/.iris-agentic-dev.toml"'
+fresh instc
+"$B" write "${EX[@]}" --pack interop --source-control server --provider CCR >/dev/null 2>&1
+mkdir -p "$P/two"
+"$B" add-instance --name two --host two.example --web-port 1 --namespace TWO --source-control ccr --source-dir two --first-name one >/dev/null 2>&1
+check "every instance under CCR: the interop skills see ccr" 'S ".env.IRIS_INTEROP_SCM == \"ccr\"" && grep -qx ccr "$P/.claude/iis-scm"'
+
 echo "== migrate an iris-legacy 0.9 project"
 fresh migrate
 mkdir -p "$P/.claude/iris-legacy-conflicts/yours"

@@ -2,4 +2,5 @@
 .claude/settings.local.json
 # The local copy's sync store and the IRIS versions it could not apply (per developer)
 .claude/iris-dev-sync.json
+.claude/iris-dev-sync.*.json
 .claude/iris-dev-conflicts/

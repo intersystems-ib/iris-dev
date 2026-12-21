@@ -37,9 +37,27 @@ and runs on the iris-dev runtime. `iris-legacy` (routines and globals) and `iris
 | `packs` | the packs the project uses: `legacy`, `interop` |
 | `uploadOnSave` | iris-dev's hook uploads and compiles each edit |
 | `tests.package` | the `%UnitTest` package |
+| `instances` | with several IRIS instances: `{<name>: {sourceDirs, sourceControl, provider?, sync?}}`. `sourceDirs` then lists every instance's folders, and an instance's own `sourceControl` and `provider` override the top-level ones for its files |
 
 The 0.x names `files` and `ccr` are not used here. For the old readers, iris-dev also writes
 `IRIS_INTEROP_SCM=ccr` (project settings) and `.claude/iis-scm` under CCR, and neither otherwise.
+
+## Several IRIS instances
+
+A project can reach several IRIS instances (`bootstrap.sh add-instance`). The connection file then
+has `mode = "operate"` and one `[instance.<name>]` block per instance, each with its own
+`source_control`. On the `iris` server:
+
+- every tool that reaches IRIS takes `server: "<name>"`; without it a call is refused
+  (`SERVER_REQUIRED`), and an unknown name is refused too (`SERVER_NOT_FOUND`). Nothing goes to a
+  default instance;
+- `check_config` without `server` lists the instances under `instances`;
+- each instance has its own write gate, so one may be LIVE and read-only beside a development one.
+
+A file belongs to the instance whose `sourceDirs` hold it. A pack that writes into IRIS on the
+developer's behalf finds the instance from the file's folder, the way iris-dev's hooks do, and
+passes it as `server`. A one-shot `iris-interop-dev` command (`compile`, `hook`, `sync`) takes
+`--server` or `IRIS_SERVER`.
 
 ## What a pack must do
 
@@ -74,5 +92,9 @@ Compared with 1.x, which runs on any IRIS server and knows the modes `files` and
 - With `uploadOnSave` off (interop alone, the default), its `iris_doc` put after writing the file
   stays the workflow; with the legacy pack too (`uploadOnSave` on), iris-dev's hook already
   uploads every edit, so the session rule should say to skip the put for files in the source dirs.
+- Several instances: its gates must accept and require `server` on the IRIS tools, and read the
+  mode of the instance a file belongs to (`instances` in `.claude/iris-dev.json`). 1.x knows one
+  mode per project, so iris-dev writes `ccr` for it only when every instance is under CCR, and
+  `files` otherwise, which keeps its write gates on.
 - An `init` skill for iris-dev's bootstrap to hand over to (its block of `CLAUDE.md`, the test
   package convention, `.claude/iis-source-roots` from `sourceDirs`).
