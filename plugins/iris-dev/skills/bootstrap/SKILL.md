@@ -147,6 +147,11 @@ A file already in the source directory that differs from IRIS gets IRIS's versio
 goes to `.claude/iris-dev-conflicts/yours/`: list those for the user. In `none` mode, propose a
 first commit of the copy as its baseline; the developer decides.
 
+If the sync says the test package was a guess (step 3 ran before any code was local, so it took
+`<NAMESPACE>.Test`), run `"$S" write` again with the same arguments: it replaces the guess, in
+`.claude/iris-dev.json` and in the CLAUDE.md block alike, with the package of the test classes
+the copy brought. Edit neither by hand: a later write would put the block back.
+
 Then `"$S" prove`. It checks the tools, Atelier REST and the namespace. With upload-on-save it
 also checks that a probe routine compiles through the edit hook and that a broken one comes back
 as a hook error, and deletes the probe from IRIS again. In server mode it writes no probe: the

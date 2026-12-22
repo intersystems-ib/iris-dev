@@ -359,7 +359,11 @@ write() {
     done
   fi
   [[ -n "$NAME" ]] || NAME=$(jq -r .name <<<"$d")
-  [[ -n "$TEST_PKG" ]] || TEST_PKG=$(jq -r '.tests.package' <<<"$d")
+  # Where the test package came from: the flag, the test classes detect found, or a guess from the
+  # namespace (a project with no code local yet). A guess is recorded as one, so that writing again
+  # once the code is local (after a sync from IRIS) replaces it with the package the tests are in.
+  local pkg_from=flag
+  [[ -n "$TEST_PKG" ]] || { TEST_PKG=$(jq -r '.tests.package // empty' <<<"$d"); pkg_from=detect; }
 
   case "$MODE" in
     docker)
@@ -372,7 +376,7 @@ write() {
     *) die "--mode docker|existing" ;;
   esac
   # A package name is letters and digits: a namespace such as APP_DEV gives APPDEV.Test.
-  [[ -n "$TEST_PKG" ]] || TEST_PKG="$(tr -cd 'A-Za-z0-9' <<<"$NS").Test"
+  [[ -n "$TEST_PKG" ]] || { TEST_PKG="$(tr -cd 'A-Za-z0-9' <<<"$NS").Test"; pkg_from=guess; }
 
   if ! $notprod && { looks_like_production "$NS" || looks_like_production "$HOST"; }; then
     die "'$NS' on '$HOST' looks like production. iris-dev writes into the namespace it is given: point it at a development namespace (or, if the user confirms it is not production, pass --not-production)."
@@ -424,16 +428,32 @@ write() {
 
   # The runtime config.
   if [[ -e "$CONF" ]]; then
-    # Kept, except the packs this call names: they also choose CLAUDE.md's sections and the
-    # plugins in settings.json, both written again below, and the server's tool profile.
-    if jq -e --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" \
-        '(.packs // [] | unique) == $packs' "$CONF" >/dev/null 2>&1; then
+    # Kept, except the packs this call names (they also choose CLAUDE.md's sections and the
+    # plugins in settings.json, both written again below, and the server's tool profile) and the
+    # test package when --test-package names one or the stored one was a guess that detect can now
+    # replace. Otherwise the stored package stands, and CLAUDE.md's block is written with it, so
+    # the two never disagree.
+    local stored guessed
+    stored=$(jq -r '.tests.package // empty' "$CONF" 2>/dev/null) || die "$CONF is not JSON"
+    guessed=$(jq -r '.tests.guessed // false' "$CONF")
+    if [[ -n "$stored" && "$pkg_from" != flag ]] && ! { [[ "$guessed" == true && "$pkg_from" == detect ]]; }; then
+      [[ "$stored" =~ ^[%A-Za-z][A-Za-z0-9.]*$ ]] || die "$CONF: test package '$stored'"
+      TEST_PKG=$stored
+    fi
+    local new
+    new=$(jq --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" --argjson upload "$upload" \
+        --arg pkg "$TEST_PKG" --argjson g "$([[ "$TEST_PKG" == "$stored" ]] && echo "$guessed" || { [[ "$pkg_from" == guess ]] && echo true || echo false; })" '
+        if (.packs // [] | unique) == $packs then . else .packs = $packs | .uploadOnSave = $upload end
+        | .tests.package = $pkg | if $g then .tests.guessed = true else del(.tests.guessed) end' "$CONF") ||
+      die "$CONF could not be updated (not JSON?)"
+    if [[ "$(jq -S . "$CONF")" == "$(jq -S . <<<"$new")" ]]; then
       kept+=(.claude/iris-dev.json)
     else
-      jq --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" --argjson upload "$upload" \
-        '.packs = $packs | .uploadOnSave = $upload' "$CONF" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF" ||
-        die "$CONF could not be updated (not JSON?)"
-      wrote+=(".claude/iris-dev.json (packs: $(jq -r '.packs | join(", ")' "$CONF"); the rest kept)")
+      local what=()
+      [[ "$(jq -c '.packs // [] | unique' "$CONF")" == "$(jq -c '.packs | unique' <<<"$new")" ]] || what+=("packs: $(jq -r '.packs | join(", ")' <<<"$new")")
+      [[ "$stored" == "$TEST_PKG" ]] || what+=("test package: $TEST_PKG, was $stored")
+      printf '%s\n' "$new" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF" || die "$CONF could not be updated"
+      wrote+=(".claude/iris-dev.json ($(IFS=';'; echo "${what[*]:-updated}" | sed 's/;/; /g'); the rest kept)")
     fi
   else
     mkdir -p "$ROOT/.claude"
@@ -441,7 +461,7 @@ write() {
     pubjson=$(printf '%s\n' ${pubs[@]+"${pubs[@]}"} | jq -Rn '[inputs | select(length > 0) | capture("^(?<dir>[^=]+)=(?<command>.+)$")]')
     syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
       '{match: ., exclude: $x} | with_entries(select(.value != []))')
-    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --arg c "$NAME-iris" --argjson pub "$pubjson" \
+    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --argjson guessed "$([[ "$pkg_from" == guess ]] && echo true || echo false)" --arg c "$NAME-iris" --argjson pub "$pubjson" \
       --arg scm "$SCM" --arg provider "$PROVIDER" --arg layout "$LAYOUT" --arg wc "${WC:+$(npath "$WC")}" --argjson sync "$syncjson" \
       --argjson packs "$(jq -nc --args '$ARGS.positional' -- "${packs[@]}")" --argjson upload "$upload" '{
         sourceDirs: $ARGS.positional,
@@ -449,7 +469,7 @@ write() {
         sourceControl: $scm,
         packs: ($packs | unique),
         uploadOnSave: $upload,
-        tests: { package: $pkg }
+        tests: ({ package: $pkg } + (if $guessed then { guessed: true } else {} end))
       } + (if $provider == "" then {} else { provider: $provider } end)
         + (if $layout == "" then {} else { layout: $layout } end)
         + (if $wc == "" then {} else { workingCopy: $wc } end)

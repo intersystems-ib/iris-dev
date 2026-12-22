@@ -209,6 +209,27 @@ mkdir -p "$WORK/novcs/.svn"
 CLAUDE_PROJECT_DIR="$WORK/novcs" "$B" write --mode docker --pack legacy --name svn-test >"$WORK/r1b" 2>&1; rc=$?
 check "an SVN working copy is version control too" '[[ $rc == 0 && -f "$WORK/novcs/.claude/iris-dev.json" ]]'
 check "no test classes: the default test package drops the namespace's _" '[[ $(jq -r .tests.package "$WORK/novcs/.claude/iris-dev.json") == SVNTEST.Test ]]'
+
+echo "== a guessed test package is replaced once the code is local"
+# L4 (campaign 2026-12-21): bootstrapped before the sync brought any code, the project recorded
+# APPDEV-style <NS>.Test while its tests were in OM.Test, and a later write rendered the CLAUDE.md
+# block from the detected package while the runtime config kept the guess.
+empty guess
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g1" 2>&1; rc=$?
+check "no code yet: the package is the namespace's, recorded as a guess" '[[ $rc == 0 ]] && C ".tests.package == \"APPDEV.Test\" and .tests.guessed == true" && grep -q "default \`APPDEV.Test\`\|tests are in \`APPDEV.Test\`" "$P/CLAUDE.md"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g2" 2>&1
+check "still no code: the guess stands, config and block alike" 'C ".tests.package == \"APPDEV.Test\" and .tests.guessed == true" && grep -q "APPDEV.Test" "$P/CLAUDE.md"'
+cp -R "$KIT/tests/fixtures/oms/src/." "$P/src/"   # what a sync from IRIS brings
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g3" 2>&1; rc=$?
+check "the code is local: the detected package replaces the guess in the config" '[[ $rc == 0 ]] && C ".tests.package == \"OM.Test\" and (.tests | has(\"guessed\") | not)"'
+check "... and in the CLAUDE.md block, with no trace of the guess" 'grep -q "OM.Test" "$P/CLAUDE.md" && ! grep -q "APPDEV.Test" "$P/CLAUDE.md"'
+check "... and the report names the change" 'grep -q "test package: OM.Test, was APPDEV.Test" "$WORK/g3"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g4" 2>&1
+check "written again with nothing new: the runtime config is kept" '! grep -q "iris-dev.json (" "$WORK/g4" && C ".tests.package == \"OM.Test\""'
+"$B" write "${EX[@]}" --pack legacy --source-control none --test-package Mine.Test >"$WORK/g5" 2>&1
+check "--test-package always wins, config and block alike" 'C ".tests.package == \"Mine.Test\"" && grep -q "Mine.Test" "$P/CLAUDE.md" && ! grep -q "OM.Test" "$P/CLAUDE.md"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g6" 2>&1
+check "a package that was not a guess stands against detection, config and block alike" 'C ".tests.package == \"Mine.Test\"" && grep -q "Mine.Test" "$P/CLAUDE.md" && ! grep -q "OM.Test" "$P/CLAUDE.md"'
 fresh nopack
 "$B" write --mode docker >"$WORK/r0" 2>&1; rc=$?
 check "no --pack: refused, nothing written" '[[ $rc != 0 ]] && grep -q "\-\-pack legacy|interop" "$WORK/r0" && [[ ! -e "$P/.iris-agentic-dev.toml" ]]'
