@@ -134,6 +134,15 @@ sed -i.bak '/^\.claude\/iris-dev-conflicts\/$/d' "$P/.gitignore" && rm -f "$P/.g
 check "a missing line comes back under the one iris-dev heading" '[[ $(grep -cxF "# iris-dev" "$P/.gitignore") == 1 ]] && grep -qxF ".claude/iris-dev-conflicts/" "$P/.gitignore"'
 check "the iris-dev block is regenerated, notes outside it kept" '! grep -q "^EDITED" "$P/CLAUDE.md" && grep -q "^project note$" "$P/CLAUDE.md" && [[ $(grep -c "iris-dev:begin" "$P/CLAUDE.md") == 1 ]]'
 
+echo "== write, a new project with no code yet"
+empty new-interop
+"$B" write --mode existing --pack interop --source-control client --host localhost --web-port 80 --namespace APPDEV >"$WORK/wn" 2>&1; rc=$?
+check "client, no code at all: src/ is made, not refused" '[[ $rc == 0 && -d "$P/src" ]] && C ".sourceDirs == [\"src\"] and .sourceControl == \"client\""'
+empty headerless-only
+mkdir -p "$P/rtn" && printf 'ABC ; no header\n quit\n' >"$P/rtn/ABC.mac"
+"$B" write --mode existing --pack legacy --source-control client --host localhost --web-port 80 --namespace APPDEV >"$WORK/wh" 2>&1; rc=$?
+check "client, only headerless routines: still refused, init named" '[[ $rc != 0 ]] && grep -q "iris-legacy:init" "$WORK/wh" && [[ ! -e "$P/src" ]]'
+
 echo "== write, existing instance, interop pack"
 fresh existing
 printf '# Our app\n\nKeep me.\n' >"$P/CLAUDE.md"
@@ -157,6 +166,17 @@ echo "== write, both packs"
 fresh both
 "$B" write "${EX[@]}" --pack legacy --pack interop --source-control client >/dev/null 2>&1
 check "both packs, upload-on-save on, all three plugins" 'C ".packs == [\"interop\", \"legacy\"] and .uploadOnSave == true" && S "[.enabledPlugins[\"iris-dev@intersystems-ib\", \"iris-legacy@intersystems-ib\", \"iris-interop-skills@intersystems-ib\"]] == [true, true, true]"'
+
+echo "== write again with another pack: the packs follow, the rest is kept"
+fresh repack
+"$B" write "${EX[@]}" --pack legacy --source-control client --publish ui=scripts/ui.sh >/dev/null 2>&1
+"$B" add-instance --name int --host localhost --web-port 80 --namespace INTEROP --source-control client --source-dir src2 --first-name oms --pack interop >"$WORK/rp0" 2>&1; rc=$?
+check "add-instance --pack with a pack the project lacks: refused, naming write" '[[ $rc != 0 ]] && grep -q "Run write again with every pack" "$WORK/rp0" && ! grep -q "instance" "$P/.iris-agentic-dev.toml"'
+"$B" write "${EX[@]}" --pack legacy --pack interop --source-control client >"$WORK/rp1" 2>&1; rc=$?
+check "packs updated, upload-on-save kept on, the other settings kept" '[[ $rc == 0 ]] && C ".packs == [\"interop\", \"legacy\"] and .uploadOnSave == true and .publish[0].dir == \"ui\" and .sourceDirs == [\"src\"]" && grep -q "packs: interop, legacy" "$WORK/rp1"'
+check "and the interop plugin enabled" 'S ".enabledPlugins[\"iris-interop-skills@intersystems-ib\"] == true"'
+"$B" write "${EX[@]}" --pack interop --source-control client >/dev/null 2>&1
+check "interop alone: upload-on-save off" 'C ".packs == [\"interop\"] and .uploadOnSave == false"'
 
 echo "== write: other IRIS servers"
 fresh servers
@@ -189,6 +209,27 @@ mkdir -p "$WORK/novcs/.svn"
 CLAUDE_PROJECT_DIR="$WORK/novcs" "$B" write --mode docker --pack legacy --name svn-test >"$WORK/r1b" 2>&1; rc=$?
 check "an SVN working copy is version control too" '[[ $rc == 0 && -f "$WORK/novcs/.claude/iris-dev.json" ]]'
 check "no test classes: the default test package drops the namespace's _" '[[ $(jq -r .tests.package "$WORK/novcs/.claude/iris-dev.json") == SVNTEST.Test ]]'
+
+echo "== a guessed test package is replaced once the code is local"
+# L4 (campaign 2026-12-21): bootstrapped before the sync brought any code, the project recorded
+# APPDEV-style <NS>.Test while its tests were in OM.Test, and a later write rendered the CLAUDE.md
+# block from the detected package while the runtime config kept the guess.
+empty guess
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g1" 2>&1; rc=$?
+check "no code yet: the package is the namespace's, recorded as a guess" '[[ $rc == 0 ]] && C ".tests.package == \"APPDEV.Test\" and .tests.guessed == true" && grep -q "default \`APPDEV.Test\`\|tests are in \`APPDEV.Test\`" "$P/CLAUDE.md"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g2" 2>&1
+check "still no code: the guess stands, config and block alike" 'C ".tests.package == \"APPDEV.Test\" and .tests.guessed == true" && grep -q "APPDEV.Test" "$P/CLAUDE.md"'
+cp -R "$KIT/tests/fixtures/oms/src/." "$P/src/"   # what a sync from IRIS brings
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g3" 2>&1; rc=$?
+check "the code is local: the detected package replaces the guess in the config" '[[ $rc == 0 ]] && C ".tests.package == \"OM.Test\" and (.tests | has(\"guessed\") | not)"'
+check "... and in the CLAUDE.md block, with no trace of the guess" 'grep -q "OM.Test" "$P/CLAUDE.md" && ! grep -q "APPDEV.Test" "$P/CLAUDE.md"'
+check "... and the report names the change" 'grep -q "test package: OM.Test, was APPDEV.Test" "$WORK/g3"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g4" 2>&1
+check "written again with nothing new: the runtime config is kept" '! grep -q "iris-dev.json (" "$WORK/g4" && C ".tests.package == \"OM.Test\""'
+"$B" write "${EX[@]}" --pack legacy --source-control none --test-package Mine.Test >"$WORK/g5" 2>&1
+check "--test-package always wins, config and block alike" 'C ".tests.package == \"Mine.Test\"" && grep -q "Mine.Test" "$P/CLAUDE.md" && ! grep -q "OM.Test" "$P/CLAUDE.md"'
+"$B" write "${EX[@]}" --pack legacy --source-control none >"$WORK/g6" 2>&1
+check "a package that was not a guess stands against detection, config and block alike" 'C ".tests.package == \"Mine.Test\"" && grep -q "Mine.Test" "$P/CLAUDE.md" && ! grep -q "OM.Test" "$P/CLAUDE.md"'
 fresh nopack
 "$B" write --mode docker >"$WORK/r0" 2>&1; rc=$?
 check "no --pack: refused, nothing written" '[[ $rc != 0 ]] && grep -q "\-\-pack legacy|interop" "$WORK/r0" && [[ ! -e "$P/.iris-agentic-dev.toml" ]]'

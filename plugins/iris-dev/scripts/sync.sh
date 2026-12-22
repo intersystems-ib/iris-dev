@@ -46,6 +46,11 @@ sync_one() {
     if [[ -n "$out" && -n "$INST" ]]; then jq -c --arg i "$INST" '{instance: $i} + .' <<<"$out" 2>/dev/null || echo "$out"
     elif [[ -n "$out" ]]; then echo "$out"; fi
     [[ -n "$err" ]] && echo "$err" >&2
+    # The test package was guessed from the namespace before any code was local: say how to
+    # replace it now that the copy is here.
+    if [[ $rc == 0 && "$MODE" != --check ]] && jq -e '.tests.guessed == true' "$CONF" >/dev/null 2>&1; then
+      echo "sync: the test package $(jq -r .tests.package "$CONF") was a guess made before any code was local; run bootstrap.sh write again with the same arguments: it takes the package of the test classes the copy brought (or pass --test-package)" >&2
+    fi
     return $rc
   fi
 

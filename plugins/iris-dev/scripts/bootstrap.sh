@@ -344,17 +344,26 @@ write() {
     ((${#dirs[@]})) || while IFS= read -r x; do [[ -n "$x" ]] && dirs+=("$x"); done < <(jq -r '.sourceDirs[]' <<<"$d")
     # With IRIS as the truth the code may not be in the repository yet: bootstrap.sh sync takes it.
     ((${#dirs[@]})) || ! $truth || dirs=(src)
+    # A new project, with no ObjectScript at all yet (headerless routines included), gets src/, the
+    # folder the interop conventions write to: refusing it sent the agent looking for a flag.
+    local fresh=false
+    jq -e '.files.routines == 0 and .files.classes == 0 and (.headerless | length) == 0' <<<"$d" >/dev/null && fresh=true
+    ((${#dirs[@]})) || ! $fresh || dirs=(src)
     ((${#dirs[@]})) || die "no source directory: no ObjectScript with headers in a folder. Pass --source-dir (or, for routines without a header, run /iris-legacy:init first)."
     for x in "${dirs[@]}"; do
       [[ "$x" != . && "$x" != /* && "$x" != *..* && "$x" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--source-dir $x: not a folder inside the project"
       if [[ ! -d "$ROOT/$x" ]]; then
-        $truth || die "--source-dir $x: not a folder inside the project"
+        $truth || $fresh || die "--source-dir $x: not a folder inside the project"
         mkdir -p "$ROOT/$x"
       fi
     done
   fi
   [[ -n "$NAME" ]] || NAME=$(jq -r .name <<<"$d")
-  [[ -n "$TEST_PKG" ]] || TEST_PKG=$(jq -r '.tests.package' <<<"$d")
+  # Where the test package came from: the flag, the test classes detect found, or a guess from the
+  # namespace (a project with no code local yet). A guess is recorded as one, so that writing again
+  # once the code is local (after a sync from IRIS) replaces it with the package the tests are in.
+  local pkg_from=flag
+  [[ -n "$TEST_PKG" ]] || { TEST_PKG=$(jq -r '.tests.package // empty' <<<"$d"); pkg_from=detect; }
 
   case "$MODE" in
     docker)
@@ -367,7 +376,7 @@ write() {
     *) die "--mode docker|existing" ;;
   esac
   # A package name is letters and digits: a namespace such as APP_DEV gives APPDEV.Test.
-  [[ -n "$TEST_PKG" ]] || TEST_PKG="$(tr -cd 'A-Za-z0-9' <<<"$NS").Test"
+  [[ -n "$TEST_PKG" ]] || { TEST_PKG="$(tr -cd 'A-Za-z0-9' <<<"$NS").Test"; pkg_from=guess; }
 
   if ! $notprod && { looks_like_production "$NS" || looks_like_production "$HOST"; }; then
     die "'$NS' on '$HOST' looks like production. iris-dev writes into the namespace it is given: point it at a development namespace (or, if the user confirms it is not production, pass --not-production)."
@@ -418,13 +427,41 @@ write() {
   fi
 
   # The runtime config.
-  if [[ -e "$CONF" ]]; then kept+=(.claude/iris-dev.json); else
+  if [[ -e "$CONF" ]]; then
+    # Kept, except the packs this call names (they also choose CLAUDE.md's sections and the
+    # plugins in settings.json, both written again below, and the server's tool profile) and the
+    # test package when --test-package names one or the stored one was a guess that detect can now
+    # replace. Otherwise the stored package stands, and CLAUDE.md's block is written with it, so
+    # the two never disagree.
+    local stored guessed
+    stored=$(jq -r '.tests.package // empty' "$CONF" 2>/dev/null) || die "$CONF is not JSON"
+    guessed=$(jq -r '.tests.guessed // false' "$CONF")
+    if [[ -n "$stored" && "$pkg_from" != flag ]] && ! { [[ "$guessed" == true && "$pkg_from" == detect ]]; }; then
+      [[ "$stored" =~ ^[%A-Za-z][A-Za-z0-9.]*$ ]] || die "$CONF: test package '$stored'"
+      TEST_PKG=$stored
+    fi
+    local new
+    new=$(jq --argjson packs "$(jq -nc --args '$ARGS.positional | unique' -- "${packs[@]}")" --argjson upload "$upload" \
+        --arg pkg "$TEST_PKG" --argjson g "$([[ "$TEST_PKG" == "$stored" ]] && echo "$guessed" || { [[ "$pkg_from" == guess ]] && echo true || echo false; })" '
+        if (.packs // [] | unique) == $packs then . else .packs = $packs | .uploadOnSave = $upload end
+        | .tests.package = $pkg | if $g then .tests.guessed = true else del(.tests.guessed) end' "$CONF") ||
+      die "$CONF could not be updated (not JSON?)"
+    if [[ "$(jq -S . "$CONF")" == "$(jq -S . <<<"$new")" ]]; then
+      kept+=(.claude/iris-dev.json)
+    else
+      local what=()
+      [[ "$(jq -c '.packs // [] | unique' "$CONF")" == "$(jq -c '.packs | unique' <<<"$new")" ]] || what+=("packs: $(jq -r '.packs | join(", ")' <<<"$new")")
+      [[ "$stored" == "$TEST_PKG" ]] || what+=("test package: $TEST_PKG, was $stored")
+      printf '%s\n' "$new" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF" || die "$CONF could not be updated"
+      wrote+=(".claude/iris-dev.json ($(IFS=';'; echo "${what[*]:-updated}" | sed 's/;/; /g'); the rest kept)")
+    fi
+  else
     mkdir -p "$ROOT/.claude"
     local pubjson syncjson
     pubjson=$(printf '%s\n' ${pubs[@]+"${pubs[@]}"} | jq -Rn '[inputs | select(length > 0) | capture("^(?<dir>[^=]+)=(?<command>.+)$")]')
     syncjson=$(jq -n --args '$ARGS.positional' -- ${smatch[@]+"${smatch[@]}"} | jq -c --argjson x "$(jq -n --args '$ARGS.positional' -- ${sexclude[@]+"${sexclude[@]}"})" \
       '{match: ., exclude: $x} | with_entries(select(.value != []))')
-    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --arg c "$NAME-iris" --argjson pub "$pubjson" \
+    jq -n --args --arg mode "$MODE" --arg pkg "$TEST_PKG" --argjson guessed "$([[ "$pkg_from" == guess ]] && echo true || echo false)" --arg c "$NAME-iris" --argjson pub "$pubjson" \
       --arg scm "$SCM" --arg provider "$PROVIDER" --arg layout "$LAYOUT" --arg wc "${WC:+$(npath "$WC")}" --argjson sync "$syncjson" \
       --argjson packs "$(jq -nc --args '$ARGS.positional' -- "${packs[@]}")" --argjson upload "$upload" '{
         sourceDirs: $ARGS.positional,
@@ -432,7 +469,7 @@ write() {
         sourceControl: $scm,
         packs: ($packs | unique),
         uploadOnSave: $upload,
-        tests: { package: $pkg }
+        tests: ({ package: $pkg } + (if $guessed then { guessed: true } else {} end))
       } + (if $provider == "" then {} else { provider: $provider } end)
         + (if $layout == "" then {} else { layout: $layout } end)
         + (if $wc == "" then {} else { workingCopy: $wc } end)
@@ -609,6 +646,8 @@ add_instance() {
       --first-name) first=$2 ;;
       --sync-match) smatch+=("$2") ;;
       --sync-exclude) sexclude+=("$2") ;;
+      --pack) grep -qx -- "$2" < <(conf '.packs[]?') ||
+        die "--pack $2: the packs are the project's, not an instance's. Run write again with every pack the project uses (--pack legacy --pack interop) and its other answers unchanged, then add-instance without --pack" ;;
       *) die "unknown option $1" ;;
     esac
     shift 2 || die "$1 needs a value"
@@ -874,7 +913,10 @@ prove_one() {
 
   local c
   c=$(http "$base/"); [[ $c == 200 ]] && ok "Atelier REST answers at $base" || no "Atelier REST at $base: HTTP $c (000: not reachable; 401: credentials; 404: no /api on that web server)"
-  c=$(http "$base/v1/$ns/docnames/CLS"); [[ $c == 200 ]] && ok "namespace $ns" || no "namespace $ns: HTTP $c"
+  # The namespace's own entry (a few hundred bytes, 404 when it does not exist), not its class
+  # listing: in an IRIS for Health namespace that is 1.6 MB, and the first, uncached request ran
+  # past the 10 s limit on a Windows instance and failed the check with HTTP 000.
+  c=$(http "$base/v1/$ns"); [[ $c == 200 ]] && ok "namespace $ns" || no "namespace $ns: HTTP $c"
   [[ $fails == 0 ]] || { echo "TESTS: $fails failed"; return 1; }
 
   # Under source control in IRIS, the namespace's hooks would record a probe routine (CCR queues

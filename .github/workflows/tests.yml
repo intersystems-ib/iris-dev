@@ -45,6 +45,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: tests/bootstrap.sh
         if: ${{ !cancelled() }}
+      # The MCP launcher's waiting server and handover, against a stand-in server (a script, so not
+      # on Windows; install-windows starts the real server there through Claude Code).
+      - run: tests/mcp.sh
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
       # The release watch is maintainer tooling that runs on the Linux runner (release-watch.yml).
       - run: tests/release-watch.sh
         if: ${{ !cancelled() && runner.os != 'Windows' }}
