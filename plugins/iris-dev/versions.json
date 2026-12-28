@@ -55,29 +55,29 @@
     }
   },
   "uv": {
-    "version": "0.13.10",
+    "version": "0.14.0",
     "issues": "astral-sh/uv",
     "url": "https://github.com/astral-sh/uv/releases/download/{version}/{asset}",
     "assets": {
       "darwin-arm64": {
         "name": "uv-aarch64-apple-darwin.tar.gz",
-        "sha256": "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d"
+        "sha256": "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
       },
       "darwin-x86_64": {
         "name": "uv-x86_64-apple-darwin.tar.gz",
-        "sha256": "153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4"
+        "sha256": "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45"
       },
       "linux-x86_64": {
         "name": "uv-x86_64-unknown-linux-musl.tar.gz",
-        "sha256": "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2"
+        "sha256": "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"
       },
       "linux-aarch64": {
         "name": "uv-aarch64-unknown-linux-musl.tar.gz",
-        "sha256": "68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57"
+        "sha256": "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c"
       },
       "windows-x86_64": {
         "name": "uv-x86_64-pc-windows-msvc.zip",
-        "sha256": "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683"
+        "sha256": "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"
       }
     }
   }
