@@ -50,8 +50,11 @@ installs the runtime alone. Then ask Claude for `/iris-dev:bootstrap`.
 session start, a hook installs the pinned tools into the plugin's data directory
 (`~/.claude/plugins/data/iris-dev-intersystems-ib/`); `/iris-dev:setup` checks or repeats that,
 keeping each download whose checksum matches. In that first session the MCP server started
-before its tools were there: the session-start line says so, and reconnecting
-`plugin:iris-dev:iris` in `/mcp` (or a new session) starts it.
+before uv was there and could not run, so the session-start line asks you to reconnect
+`plugin:iris-dev:iris` in `/mcp`, or to start a new session, which starts it. Later, a
+project that is not ready yet (no `.iris-agentic-dev.toml` before the bootstrap, or the binary
+still being installed) gets a waiting server with one tool, `iris_dev_status`, and the IRIS tools
+take its place in the same session as soon as the bootstrap has written the connection file.
 
 On native Windows, one command does all of it, in PowerShell, in the project's folder, with no
 admin rights:
@@ -212,6 +215,8 @@ tests/hooks.sh          # hook routing, the source-control modes against a stand
                         # server's tool list per pack, and what the launcher passes the server
 tests/bootstrap.sh      # detect, write in every mode and layout, migrate from iris-legacy 0.x,
                         # refusals, idempotence, other IRIS servers named, no password leaked
+tests/mcp.sh            # the MCP launcher: a waiting server until the project is ready, then the
+                        # real one in the same session (not on Windows: the stand-in is a script)
 tests/release-watch.sh  # the release watch against captured GitHub and PyPI answers
 ```
 

@@ -28,7 +28,8 @@ attempts=1; [[ "${1:-}" == "--wait" ]] && attempts=24
 for ((i = 1; i <= attempts; i++)); do
   portal=$(code "$BASE/csp/sys/UtilHome.csp")
   atelier=$(code "$BASE/api/atelier/")
-  nsdocs=$(code "$BASE/api/atelier/v1/${NS}/docnames/CLS")
+  # the namespace entry, not its class listing (1.6 MB in an IRIS for Health namespace)
+  nsdocs=$(code "$BASE/api/atelier/v1/${NS}")
   if [[ "$portal" == 200 && "$atelier" == 200 && "$nsdocs" == 200 ]]; then
     echo "check: OK  portal=200 atelier=200 namespace ${NS}=200"
     exit 0
