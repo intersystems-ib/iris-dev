@@ -24,6 +24,12 @@ iris-interop-dev as a command line, not through the MCP.
 Each repository releases on its own. The marketplace lists `iris-dev` from this repository
 (`./plugins/iris-dev`) and the packs from theirs (`git-subdir`, `github`).
 
+`iris-legacy` is listed at a release tag (`ref: iris-legacy-vX.Y.Z`), not at `main`, so a merge in
+iris-legacy-kit reaches users only when it is released: tag the merge commit, then move the `ref`
+here. `iris-interop-skills` follows its default branch, because its own session releases it
+several times a week and would otherwise need a change here each time; its `plugin.json` version
+still decides when installed copies update.
+
 ```
 iris-dev/
   .claude-plugin/marketplace.json        intersystems-ib: iris-dev, iris-legacy, iris-interop-skills

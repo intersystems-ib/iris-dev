@@ -17,7 +17,7 @@
         "source": "git-subdir",
         "url": "https://github.com/intersystems-ib/iris-legacy-kit.git",
         "path": "plugins/iris-legacy",
-        "ref": "main"
+        "ref": "iris-legacy-v1.1.0"
       },
       "description": "Skills, lint and global map for legacy routine-and-global IRIS code; depends on iris-dev"
     },

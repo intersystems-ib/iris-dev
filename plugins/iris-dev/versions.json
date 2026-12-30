@@ -1,29 +1,29 @@
 {
   "iris-interop-dev": {
-    "version": "v0.34.0-interop",
+    "version": "v0.34.1-interop",
     "issues": "intersystems-ib/iris-interop-dev",
-    "reports": "0.34.0",
+    "reports": "0.34.1",
     "url": "https://github.com/intersystems-ib/iris-interop-dev/releases/download/{version}/{asset}",
     "assets": {
       "darwin-arm64": {
         "name": "iris-interop-dev-macos-arm64",
-        "sha256": "4693155bc33875ef1da39a64391a6dfc506fd7b7958de9c8c01fba53069f2928"
+        "sha256": "d8cb48f70b494c264a701e841010a2958559398d82b0780ec44be2543ca8b7a8"
       },
       "darwin-x86_64": {
         "name": "iris-interop-dev-macos-x64",
-        "sha256": "1c587f2329cbdad08bf5ed583841cd1b713617d099016a015cab1e519ac4e691"
+        "sha256": "039f69c38a0c8f433c851ef26b877c7e3f5dd2c57d07c2c6ea3f4821bd02b73a"
       },
       "linux-x86_64": {
         "name": "iris-interop-dev-linux-x64-musl",
-        "sha256": "919de6112dfcacff7b457087cb74efc3d26172432eab6c8e9215de2f89f03863"
+        "sha256": "4c6e552394cfcfc27647dccf5ab54fad894d5e9d81be5829abb4111ea6ad9aca"
       },
       "linux-aarch64": {
         "name": "iris-interop-dev-linux-arm64-musl",
-        "sha256": "23a0d1aa173a78440da3bfae16c6a86d9d98b3cb9a07fdad4247b38eec3e929e"
+        "sha256": "d59093322fbe9279a22e61eef3d072176a0f56ea991eab074b0bb9cb30004429"
       },
       "windows-x86_64": {
         "name": "iris-interop-dev-windows-x64.exe",
-        "sha256": "a241d09873cd497a8ef1cb0d50537668ca8b6cb97d55492df6b37bb1e6f489e5"
+        "sha256": "2e4bbe416e9dca4bfec2d35fe0b065f285f1cdd26f307f80a88a9c74818bd67b"
       }
     }
   },
