@@ -147,6 +147,11 @@ A file already in the source directory that differs from IRIS gets IRIS's versio
 goes to `.claude/iris-dev-conflicts/yours/`: list those for the user. In `none` mode, propose a
 first commit of the copy as its baseline; the developer decides.
 
+If the sync says the test package was a guess (step 3 ran before any code was local, so it took
+`<NAMESPACE>.Test`), run `"$S" write` again with the same arguments: it replaces the guess, in
+`.claude/iris-dev.json` and in the CLAUDE.md block alike, with the package of the test classes
+the copy brought. Edit neither by hand: a later write would put the block back.
+
 Then `"$S" prove`. It checks the tools, Atelier REST and the namespace. With upload-on-save it
 also checks that a probe routine compiles through the edit hook and that a broken one comes back
 as a hook error, and deletes the probe from IRIS again. In server mode it writes no probe: the
@@ -198,10 +203,14 @@ instances are reached over HTTP only.
 1. Ask the user for the new instance: a short name (letters, digits, `-`, `_`), host, web port,
    namespace, where its source control lives (step 3's question, for this instance alone), and
    the folder its code lives in. That folder must be apart from every other instance's folder.
-2. The first time, also ask for a name for the instance the project already uses
+2. If the new instance needs a skill pack the project does not use yet (an interop instance
+   beside a legacy one), run step 3's `write` again first, with every pack and the other answers
+   unchanged: it updates the packs, `CLAUDE.md` and `.claude/settings.json`, and keeps the rest.
+   The packs belong to the project, not to one instance.
+3. The first time, also ask for a name for the instance the project already uses
    (`--first-name`). That connection becomes the first instance, keeping its folders, mode and
    sync store.
-3. Run it:
+4. Run it:
 
    ```bash
    "$S" add-instance --name his --host his-dev.example --web-port 57772 --namespace HISDEV \
@@ -211,16 +220,16 @@ instances are reached over HTTP only.
    The same refusals as `write` apply: a production-looking namespace or host needs the user's
    confirmation (`--not-production`); `--provider`, `--sync-match` and `--sync-exclude` work as
    for `write`.
-4. The connection file now has `mode = "operate"` and one `[instance.<name>]` block per instance.
+5. The connection file now has `mode = "operate"` and one `[instance.<name>]` block per instance.
    `.claude/iris-dev.json` maps each instance to its folders and mode, and `CLAUDE.md` gets a
    section listing the instances. Each developer adds `IRIS_USERNAME_<NAME>` and
    `IRIS_PASSWORD_<NAME>` to `.claude/settings.local.json` when the shared credentials are not
    right for that instance (the script prints the variable names), then restarts Claude Code. The
    server reads the instances at startup.
-5. The installed iris-interop-dev must be 0.34.0 or later: an older one would read the file as
+6. The installed iris-interop-dev must be 0.34.0 or later: an older one would read the file as
    one connection and fall back to another instance, so the hooks and the server refuse it. Run
    `/iris-dev:setup` if `prove` says so.
-6. Run `"$S" prove`: it checks each instance in turn. When IRIS holds the new instance's code,
+7. Run `"$S" prove`: it checks each instance in turn. When IRIS holds the new instance's code,
    run `"$S" sync` to take its local copy.
 
 From then on, every IRIS tool call names its instance (`server: "<name>"`), and `check_config`
