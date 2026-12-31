@@ -39,7 +39,7 @@ and runs on the iris-dev runtime. `iris-legacy` (routines and globals) and `iris
 | `tests.package` | the `%UnitTest` package |
 | `instances` | with several IRIS instances: `{<name>: {sourceDirs, sourceControl, provider?, sync?}}`. `sourceDirs` then lists every instance's folders, and an instance's own `sourceControl` and `provider` override the top-level ones for its files |
 
-The 0.x names `files` and `ccr` are not used here. For the old readers, iris-dev also writes
+The 0.x names `files` and `ccr` are not used here. For old readers (iris-interop-skills 1.x), iris-dev also writes
 `IRIS_INTEROP_SCM=ccr` (project settings) and `.claude/iis-scm` under CCR, and neither otherwise.
 
 ## Several IRIS instances
@@ -62,8 +62,9 @@ passes it as `server`. A one-shot `iris-interop-dev` command (`compile`, `hook`,
 ## What a pack must do
 
 1. **Depend on iris-dev**: `"dependencies": ["iris-dev"]` in its `plugin.json`, and be listed in the
-   `intersystems-ib` marketplace, so that the dependency resolves (from another marketplace it
-   needs `allowCrossMarketplaceDependenciesOn` in that marketplace).
+   `intersystems-ib` marketplace, so that the dependency resolves. A pack that also has its own
+   marketplace lists iris-dev there too. `allowCrossMarketplaceDependenciesOn` is not enough: a user
+   who has only that marketplace ends with a pack that does not load (measured, Claude Code 2.1.341).
 2. **Ship no MCP server for IRIS.** A second server shows Claude every tool twice.
 3. **Keep its own settings in its own file**, `.claude/<pack>.json`, and act only where both that
    file and `.claude/iris-dev.json` exist.
@@ -76,25 +77,3 @@ passes it as `server`. A one-shot `iris-interop-dev` command (`compile`, `hook`,
    in on the developer's behalf. In the `inside` layout, change code only through the MCP.
 6. **Pin its own tools** in its data directory, if it has any; it cannot rely on iris-dev's (a
    plugin's data directory is not a contract for other plugins).
-
-## iris-interop-skills 2.0: what changes
-
-Compared with 1.x, which runs on any IRIS server and knows the modes `files` and `ccr`:
-
-- `dependencies: ["iris-dev"]`; listed in `intersystems-ib` (it is, from its repository). Its own
-  `iris-interop-skills` marketplace would need iris-dev listed there too, or
-  `allowCrossMarketplaceDependenciesOn: ["intersystems-ib"]`.
-- `iis_scm.py`: read `sourceControl`, `provider` and `layout` from `.claude/iris-dev.json` first,
-  then the 1.x sources. `client` is `files`; `server` with provider `CCR` is `ccr`; `server`
-  otherwise and `none` are new: IRIS holds the truth, so the "write `src/` first" gate (rule 7)
-  becomes "keep the copy in step" (the file is iris-dev's copy, refreshed before each edit), and
-  in the `inside` layout the gate must not ask for a file write the project settings deny.
-- With `uploadOnSave` off (interop alone, the default), its `iris_doc` put after writing the file
-  stays the workflow; with the legacy pack too (`uploadOnSave` on), iris-dev's hook already
-  uploads every edit, so the session rule should say to skip the put for files in the source dirs.
-- Several instances: its gates must accept and require `server` on the IRIS tools, and read the
-  mode of the instance a file belongs to (`instances` in `.claude/iris-dev.json`). 1.x knows one
-  mode per project, so iris-dev writes `ccr` for it only when every instance is under CCR, and
-  `files` otherwise, which keeps its write gates on.
-- An `init` skill for iris-dev's bootstrap to hand over to (its block of `CLAUDE.md`, the test
-  package convention, `.claude/iis-source-roots` from `sourceDirs`).

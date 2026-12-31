@@ -107,5 +107,19 @@ check "wrong checksum leaves no iris-interop-dev" '[[ ! -e "$CLAUDE_PLUGIN_DATA/
 check "--hook exits 0 and says not ready" 'out=$("$WORK/tampered/scripts/setup.sh" --hook); [[ $? -eq 0 && "$out" == *"tools not ready"* ]]'
 
 
+# The first session starts the MCP server before uv is there; Claude Code records the failure and
+# would skip the server in the next sessions. Once uv is installed, setup drops that one record.
+export CLAUDE_CONFIG_DIR="$WORK/config"
+mkdir -p "$CLAUDE_CONFIG_DIR" "$WORK/first/dl"
+cp "$CACHE"/* "$WORK/first/dl/"
+CACHEFILE="$CLAUDE_CONFIG_DIR/mcp-needs-auth-cache.json"
+RECORD='{"plugin:iris-dev:iris":{"timestamp":1,"id":"a"},"other":{"timestamp":2}}'
+echo "$RECORD" >"$CACHEFILE"
+CLAUDE_PLUGIN_DATA="$WORK/first" "$PLUGIN/scripts/setup.sh" --hook >"$WORK/f1" 2>&1
+check "a first install forgets the failed start" '[[ "$(tr -d "\r" <"$CACHEFILE")" == "{\"other\":{\"timestamp\":2}}" ]]'
+echo "$RECORD" >"$CACHEFILE"
+CLAUDE_PLUGIN_DATA="$WORK/first" "$PLUGIN/scripts/setup.sh" --hook >"$WORK/f2" 2>&1
+check "with uv already there, the record stays" '[[ "$(cat "$CACHEFILE")" == "$RECORD" ]]'
+
 echo "TESTS: $fails failed"
 exit $((fails > 0))
