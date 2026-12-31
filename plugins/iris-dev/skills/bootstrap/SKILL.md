@@ -170,11 +170,10 @@ then restart.
 - **legacy**: run the `iris-legacy:init` skill. It converts routines without headers, records the
   error trap and its log, writes its own CLAUDE.md block and records a baseline of the static
   findings.
-- **interop**: run its init skill if it has one (`iris-interop-skills:init`, from 2.0). Up to 1.x
-  there is none: its hooks know two modes, and read `ccr` from `.claude/iis-scm` and
-  `IRIS_INTEROP_SCM` under CCR (step 3 wrote them); in every other mode they keep their
-  file-first write gates. In server or none mode, tell the user that those gates ask for the file
-  before an `iris_doc` put, which the local copy satisfies.
+- **interop**: run the `iris-interop-skills:init` skill. It writes its own CLAUDE.md block and the
+  skill-listing settings; the pack's hooks read the source-control mode, the source directories and
+  the instances from `.claude/iris-dev.json`. If there is no such skill, the pack is a 1.x version:
+  tell the user to update it (`claude plugin update iris-interop-skills@intersystems-ib`).
 
 ## 7. Hand over
 

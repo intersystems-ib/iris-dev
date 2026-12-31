@@ -155,6 +155,20 @@ for t in $TOOLS; do
   [[ "$MODE" == --hook ]] || printf '%-10s %s %s\n' "$state" "$t" "$want"
 done
 
+# forget_failed_start: drop Claude Code's note that iris-dev's server failed to start.
+# The first session starts the server at the same moment as this script, before uv exists, so it
+# fails; Claude Code records that in mcp-needs-auth-cache.json and skips the server for 15 minutes,
+# in new sessions too (measured on Linux with Claude Code 2.1.358). The cause is gone once uv is
+# here, so the note is wrong. Only this plugin's entry goes; a file of another shape is left alone.
+forget_failed_start() {
+  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-needs-auth-cache.json" jq="$BIN/jq$EXE" t
+  [[ -f "$f" && -x "$jq" ]] || return 0
+  "$jq" -e 'type == "object" and has("plugin:iris-dev:iris")' "$f" >/dev/null 2>&1 || return 0
+  t=$(mktemp "$f.XXXXXX") || return 0
+  if "$jq" -c 'del(.["plugin:iris-dev:iris"])' "$f" >"$t" 2>/dev/null; then mv -f "$t" "$f"; else rm -f "$t"; fi
+  return 0
+}
+
 # A Python for the MCP server's launcher (mcp.py, $PY_REQ): uv takes one from the machine, or
 # downloads its own once, here rather than when the MCP server first starts.
 UV="$BIN/uv$EXE"
@@ -179,11 +193,12 @@ fi
 if [[ "$MODE" == --hook ]]; then
   echo "iris-dev: tools ready in $BIN (${summary#, })."
   # The MCP server starts with the session, so on the first one it found none of this yet. Without
-  # uv (or the Python it runs mcp.py on) it could not start in this session; measured on Windows,
-  # a missing command is not one of the failures Claude Code remembers, so a new session starts
-  # it. Without only iris-interop-dev, mcp.py is running and waiting, and takes it up by itself.
+  # uv (or the Python it runs mcp.py on) it could not start in this session; /mcp reconnects it, and
+  # a new session starts it once the failed start is forgotten. Without only iris-interop-dev,
+  # mcp.py is running and waiting, and takes it up by itself.
   case " $fresh " in
     *" uv "* | *" python "*)
+      forget_failed_start
       echo "Installed in this session:$fresh. iris-dev's IRIS MCP server could not start before them: in /mcp, reconnect plugin:iris-dev:iris, or start a new session." ;;
     *" iris-interop-dev "*)
       echo "Installed in this session:$fresh. iris-dev's IRIS MCP server was waiting for it and starts it in this session: nothing to do." ;;
